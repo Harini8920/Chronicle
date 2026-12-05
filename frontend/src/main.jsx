@@ -51,7 +51,6 @@ function App() {
   const [editing, setEditing] = useState(null);
   const [notice, setNotice] = useState("");
 
-  // Master PDF upload state
   const [masterFile, setMasterFile] = useState(null);
   const [uploadingMaster, setUploadingMaster] = useState(false);
   const masterFileRef = useRef(null);
@@ -116,10 +115,7 @@ function App() {
       if (me?.role === "admin") {
         const allEvents = await api("/events?include_deleted=true");
 
-        setDeleted(
-          allEvents.filter(event => event.deleted)
-        );
-
+        setDeleted(allEvents.filter(event => event.deleted));
         setUsers(await api("/users"));
       }
     } catch (error) {
@@ -127,13 +123,11 @@ function App() {
     }
   }
 
-  // Theme
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
     localStorage.theme = theme;
   }, [theme]);
 
-  // Restore login session
   useEffect(() => {
     if (token) {
       api("/me")
@@ -145,14 +139,12 @@ function App() {
     }
   }, []);
 
-  // Load dashboard data
   useEffect(() => {
     if (me) {
       refresh();
     }
   }, [me]);
 
-  // Login
   async function signIn(event) {
     event.preventDefault();
 
@@ -171,7 +163,6 @@ function App() {
     }
   }
 
-  // Logout
   function logout() {
     localStorage.removeItem("token");
     setToken("");
@@ -181,7 +172,6 @@ function App() {
     setUsers([]);
   }
 
-  // Save event
   async function saveEvent(event) {
     event.preventDefault();
 
@@ -210,7 +200,6 @@ function App() {
     }
   }
 
-  // Common actions
   async function act(path, method = "POST", body = {}) {
     try {
       await api(path, {
@@ -225,7 +214,29 @@ function App() {
     }
   }
 
-  // Export reports
+  // Permanently delete an event from Recently Deleted.
+  async function permanentlyDelete(event) {
+    const confirmed = window.confirm(
+      `PERMANENTLY DELETE "${event.title}"?\n\n` +
+      "This action cannot be undone. The event and its uploaded files will be permanently removed.\n\n" +
+      "Are you sure?"
+    );
+
+    if (!confirmed) return;
+
+    try {
+      await api(`/events/${event.id}/permanent`, {
+        method: "DELETE"
+      });
+
+      await refresh();
+
+      setNotice(`"${event.title}" was permanently deleted.`);
+    } catch (error) {
+      setNotice(error.message);
+    }
+  }
+
   async function download(kind) {
     try {
       const response = await fetch(
@@ -237,7 +248,6 @@ function App() {
 
       if (!response.ok) {
         const data = await response.json().catch(() => ({}));
-
         throw new Error(
           data.detail || data.message || "Export failed."
         );
@@ -259,15 +269,12 @@ function App() {
     }
   }
 
-  // Master PDF selection
   function selectMasterPDF(event) {
     const file = event.target.files?.[0] || null;
-
     setMasterFile(file);
     setNotice("");
   }
 
-  // Master PDF upload
   async function uploadMasterPDF() {
     if (!masterFile) {
       setNotice("Please select your master PDF first.");
@@ -292,8 +299,6 @@ function App() {
 
     try {
       const formData = new FormData();
-
-      // Backend expects the multipart field named "file".
       formData.append("file", masterFile);
 
       const response = await fetch(API + "/api/master-pdf", {
@@ -323,8 +328,7 @@ function App() {
       await refresh();
 
       setNotice(
-        data.message ||
-        "Master PDF uploaded successfully."
+        data.message || "Master PDF uploaded successfully."
       );
     } catch (error) {
       setNotice(error.message || "Unable to upload the master PDF.");
@@ -333,7 +337,6 @@ function App() {
     }
   }
 
-  // Navigation
   const nav = [
     ["dashboard", "Overview", LayoutDashboard],
     ["events", "Events", CalendarDays],
@@ -347,21 +350,17 @@ function App() {
       : [])
   ];
 
-  // Login screen
   if (!me) {
     return (
       <div className="login-shell">
         <div className="login-card">
-
           <img
             className="login-brand-logo"
             src={LOGO.chronicle}
             alt="CHRONICLE"
           />
 
-          <p className="eyebrow">
-            CLUB DOCUMENTATION PLATFORM
-          </p>
+          <p className="eyebrow">CLUB DOCUMENTATION PLATFORM</p>
 
           <h1>
             CHRONICLE<span>.</span>
@@ -410,9 +409,7 @@ function App() {
             First launch: admin@chronicle.local · ChangeMe123!
           </p>
 
-          {notice && (
-            <p className="error">{notice}</p>
-          )}
+          {notice && <p className="error">{notice}</p>}
 
           <button
             className="theme-login"
@@ -420,10 +417,7 @@ function App() {
               setTheme(theme === "dark" ? "light" : "dark")
             }
           >
-            {theme === "dark"
-              ? <Sun size={16} />
-              : <Moon size={16} />}
-
+            {theme === "dark" ? <Sun size={16} /> : <Moon size={16} />}
             {theme === "dark" ? "Light" : "Dark"} mode
           </button>
         </div>
@@ -437,10 +431,7 @@ function App() {
 
   return (
     <div className="app">
-
-      {/* SIDEBAR */}
       <aside className="sidebar">
-
         <div className="brand">
           <img
             className="sidebar-brand-logo"
@@ -476,23 +467,17 @@ function App() {
             onClick={() => setPage(id)}
           >
             <Icon size={18} />
-
             {label}
 
             {id === "trash" && deleted.length > 0 && (
-              <span className="count">
-                {deleted.length}
-              </span>
+              <span className="count">{deleted.length}</span>
             )}
           </button>
         ))}
 
         <div className="sidebar-bottom">
           <div className="user-mini">
-
-            <span className="avatar">
-              {me.name?.[0]}
-            </span>
+            <span className="avatar">{me.name?.[0]}</span>
 
             <div>
               <b>{me.name}</b>
@@ -506,26 +491,21 @@ function App() {
             >
               <LogOut size={17} />
             </button>
-
           </div>
         </div>
       </aside>
 
-      {/* MAIN CONTENT */}
       <main className="main">
-
         <header className="topbar">
           <div>
             <span className="crumb">AR/VR CLUB</span>
             <ChevronRight size={14} />
-
             <b>
               {nav.find(item => item[0] === page)?.[1] || "Workspace"}
             </b>
           </div>
 
           <div className="top-actions">
-
             <span className="role-pill">
               <ShieldCheck size={14} />
               {me.role}
@@ -538,16 +518,12 @@ function App() {
               }
               title="Toggle theme"
             >
-              {theme === "dark"
-                ? <Sun size={18} />
-                : <Moon size={18} />}
+              {theme === "dark" ? <Sun size={18} /> : <Moon size={18} />}
             </button>
-
           </div>
         </header>
 
         <div className="content">
-
           {notice && (
             <div
               className="notice"
@@ -558,19 +534,12 @@ function App() {
             </div>
           )}
 
-          {/* DASHBOARD */}
           {page === "dashboard" && (
             <>
               <div className="welcome">
                 <div>
-                  <p className="eyebrow">
-                    YOUR CLUB, ORGANIZED
-                  </p>
-
-                  <h1>
-                    Good to see you, {me.name.split(" ")[0]}.
-                  </h1>
-
+                  <p className="eyebrow">YOUR CLUB, ORGANIZED</p>
+                  <h1>Good to see you, {me.name.split(" ")[0]}.</h1>
                   <p className="muted">
                     Keep every event documented, approved and ready to publish.
                   </p>
@@ -592,24 +561,17 @@ function App() {
               </div>
 
               <div className="stats">
-                <Stat
-                  label="Total events"
-                  value={events.length}
-                  icon={CalendarDays}
-                />
-
+                <Stat label="Total events" value={events.length} icon={CalendarDays} />
                 <Stat
                   label="Awaiting approval"
                   value={events.filter(e => e.status === "pending").length}
                   icon={Clock}
                 />
-
                 <Stat
                   label="Approved"
                   value={events.filter(e => e.status === "approved").length}
                   icon={Check}
                 />
-
                 <Stat
                   label="Recently deleted"
                   value={deleted.length}
@@ -620,9 +582,7 @@ function App() {
               <div className="section-head">
                 <div>
                   <h2>Recent events</h2>
-                  <p className="muted">
-                    Your latest club documentation
-                  </p>
+                  <p className="muted">Your latest club documentation</p>
                 </div>
 
                 <button
@@ -646,7 +606,6 @@ function App() {
             </>
           )}
 
-          {/* EVENTS */}
           {page === "events" && (
             <>
               <div className="page-head">
@@ -676,7 +635,6 @@ function App() {
               <div className="toolbar">
                 <div className="search">
                   <Search size={17} />
-
                   <input
                     placeholder="Search events..."
                     value={query}
@@ -702,7 +660,6 @@ function App() {
             </>
           )}
 
-          {/* REPORTS */}
           {page === "reports" && (
             <>
               <div className="page-head">
@@ -716,18 +673,12 @@ function App() {
               </div>
 
               <div className="export-grid">
-
                 <div className="export-card">
-                  <div className="export-icon">
-                    <FileText />
-                  </div>
-
+                  <div className="export-icon"><FileText /></div>
                   <h3>PDF report</h3>
-
                   <p className="muted">
                     Share-ready report with a contents page and event sections.
                   </p>
-
                   <button
                     className="primary"
                     onClick={() => download("pdf")}
@@ -738,16 +689,11 @@ function App() {
                 </div>
 
                 <div className="export-card">
-                  <div className="export-icon doc">
-                    <FileText />
-                  </div>
-
+                  <div className="export-icon doc"><FileText /></div>
                   <h3>Word document</h3>
-
                   <p className="muted">
                     Editable DOCX version for further adjustments.
                   </p>
-
                   <button
                     className="secondary"
                     onClick={() => download("docx")}
@@ -756,15 +702,12 @@ function App() {
                     Generate DOCX
                   </button>
                 </div>
-
               </div>
 
               <div className="callout">
                 <Sparkles size={18} />
-
                 <div>
                   <b>AI-assisted writing</b>
-
                   <p>
                     Draft content with your preferred AI tool, paste it into
                     the event form, review it, then submit it for approval.
@@ -775,7 +718,6 @@ function App() {
             </>
           )}
 
-          {/* CLUB SETTINGS */}
           {page === "settings" && (
             <>
               <div className="page-head">
@@ -792,47 +734,12 @@ function App() {
                 <h3>Club identity</h3>
 
                 <div className="form-grid">
-                  <ProfileField
-                    label="Institution"
-                    k="institution"
-                    profile={profile}
-                    set={setProfile}
-                  />
-
-                  <ProfileField
-                    label="Club name"
-                    k="club_name"
-                    profile={profile}
-                    set={setProfile}
-                  />
-
-                  <ProfileField
-                    label="Academic year"
-                    k="academic_year"
-                    profile={profile}
-                    set={setProfile}
-                  />
-
-                  <ProfileField
-                    label="Faculty coordinator"
-                    k="faculty_coordinator"
-                    profile={profile}
-                    set={setProfile}
-                  />
-
-                  <ProfileField
-                    label="Club president"
-                    k="president"
-                    profile={profile}
-                    set={setProfile}
-                  />
-
-                  <ProfileField
-                    label="Head of Department (HOD)"
-                    k="hod"
-                    profile={profile}
-                    set={setProfile}
-                  />
+                  <ProfileField label="Institution" k="institution" profile={profile} set={setProfile} />
+                  <ProfileField label="Club name" k="club_name" profile={profile} set={setProfile} />
+                  <ProfileField label="Academic year" k="academic_year" profile={profile} set={setProfile} />
+                  <ProfileField label="Faculty coordinator" k="faculty_coordinator" profile={profile} set={setProfile} />
+                  <ProfileField label="Club president" k="president" profile={profile} set={setProfile} />
+                  <ProfileField label="Head of Department (HOD)" k="hod" profile={profile} set={setProfile} />
                 </div>
 
                 <button
@@ -849,17 +756,14 @@ function App() {
                 </p>
               </div>
 
-              {/* MASTER PDF UPLOAD */}
               <div className="settings-card">
                 <h3>Master PDF source</h3>
-
                 <p className="muted">
                   Store the original 49-page report safely.
                   Uploading it imports the historical event records.
                 </p>
 
                 <div className="master-upload">
-
                   <input
                     ref={masterFileRef}
                     type="file"
@@ -882,12 +786,8 @@ function App() {
                     disabled={!masterFile || uploadingMaster}
                   >
                     <Upload size={16} />
-
-                    {uploadingMaster
-                      ? "Uploading master PDF..."
-                      : "Upload master PDF"}
+                    {uploadingMaster ? "Uploading master PDF..." : "Upload master PDF"}
                   </button>
-
                 </div>
 
                 <p className="hint">
@@ -898,7 +798,6 @@ function App() {
             </>
           )}
 
-          {/* MEMBERS */}
           {page === "members" && (
             <>
               <div className="page-head">
@@ -916,18 +815,14 @@ function App() {
 
                 {users.map(user => (
                   <div className="member-row" key={user.id}>
-                    <span className="avatar">
-                      {user.name[0]}
-                    </span>
+                    <span className="avatar">{user.name[0]}</span>
 
                     <div className="member-info">
                       <b>{user.name}</b>
                       <small>{user.email}</small>
                     </div>
 
-                    <span className="role-pill">
-                      {user.role}
-                    </span>
+                    <span className="role-pill">{user.role}</span>
                   </div>
                 ))}
 
@@ -950,7 +845,6 @@ function App() {
             </>
           )}
 
-          {/* TRASH */}
           {page === "trash" && (
             <>
               <div className="page-head">
@@ -958,7 +852,8 @@ function App() {
                   <p className="eyebrow">RECOVERY CENTER</p>
                   <h1>Recently deleted</h1>
                   <p className="muted">
-                    Deleted events can be restored instead of being lost.
+                    Restore deleted events or permanently remove them.
+                    Permanent deletion cannot be undone.
                   </p>
                 </div>
               </div>
@@ -969,31 +864,22 @@ function App() {
                 edit={() => {}}
                 act={act}
                 trash
+                permanentlyDelete={permanentlyDelete}
               />
             </>
           )}
-
         </div>
       </main>
 
-      {/* EVENT MODAL */}
       {modal && (
         <div className="modal-backdrop">
-
-          <form
-            className="event-modal"
-            onSubmit={saveEvent}
-          >
-
+          <form className="event-modal" onSubmit={saveEvent}>
             <div className="modal-head">
               <div>
                 <p className="eyebrow">
                   {editing ? "CORRECT EVENT" : "NEW RECORD"}
                 </p>
-
-                <h2>
-                  {editing ? "Edit / redo event" : "Create event"}
-                </h2>
+                <h2>{editing ? "Edit / redo event" : "Create event"}</h2>
               </div>
 
               <button
@@ -1054,7 +940,6 @@ function App() {
             ].map(key => (
               <label className="wide-field" key={key}>
                 {key[0].toUpperCase() + key.slice(1)}
-
                 <textarea
                   rows="3"
                   value={form[key] || ""}
@@ -1086,16 +971,13 @@ function App() {
                 Save & submit
               </button>
             </div>
-
           </form>
         </div>
       )}
-
     </div>
   );
 }
 
-// STAT CARD
 function Stat({ label, value, icon: Icon }) {
   return (
     <div className="stat">
@@ -1103,7 +985,6 @@ function Stat({ label, value, icon: Icon }) {
         <span>{label}</span>
         <strong>{value}</strong>
       </div>
-
       <div className="stat-icon">
         <Icon size={19} />
       </div>
@@ -1112,7 +993,14 @@ function Stat({ label, value, icon: Icon }) {
 }
 
 // EVENT TABLE
-function EventTable({ events, me, edit, act, trash = false }) {
+function EventTable({
+  events,
+  me,
+  edit,
+  act,
+  trash = false,
+  permanentlyDelete
+}) {
   if (!events.length) {
     return (
       <div className="empty">
@@ -1156,17 +1044,28 @@ function EventTable({ events, me, edit, act, trash = false }) {
 
               <td>
                 <div className="row-actions">
-
                   {trash ? (
-                    <button
-                      className="icon-btn"
-                      title="Restore"
-                      onClick={() =>
-                        act(`/events/${event.id}/restore`)
-                      }
-                    >
-                      <RotateCcw size={16} />
-                    </button>
+                    <>
+                      <button
+                        className="icon-btn"
+                        title="Restore event"
+                        onClick={() =>
+                          act(`/events/${event.id}/restore`)
+                        }
+                      >
+                        <RotateCcw size={16} />
+                      </button>
+
+                      {me.role === "admin" && (
+                        <button
+                          className="icon-btn danger"
+                          title="Permanently delete event"
+                          onClick={() => permanentlyDelete(event)}
+                        >
+                          <Trash2 size={16} />
+                        </button>
+                      )}
+                    </>
                   ) : (
                     <>
                       {(me.role === "admin" ||
@@ -1229,7 +1128,6 @@ function EventTable({ events, me, edit, act, trash = false }) {
                       )}
                     </>
                   )}
-
                 </div>
               </td>
             </tr>
@@ -1240,7 +1138,6 @@ function EventTable({ events, me, edit, act, trash = false }) {
   );
 }
 
-// FORM FIELD
 function Field({
   label,
   value,
@@ -1251,7 +1148,6 @@ function Field({
   return (
     <label>
       {label}{required && " *"}
-
       <input
         required={required}
         type={type}
@@ -1262,7 +1158,6 @@ function Field({
   );
 }
 
-// PROFILE FIELD
 function ProfileField({ label, k, profile, set }) {
   return (
     <Field
@@ -1278,7 +1173,6 @@ function ProfileField({ label, k, profile, set }) {
   );
 }
 
-// ADD MEMBER
 function AddMember({ onAdd }) {
   const [show, setShow] = useState(false);
 
@@ -1313,9 +1207,7 @@ function AddMember({ onAdd }) {
             label="Full name"
             required
             value={data.name}
-            set={value =>
-              setData({ ...data, name: value })
-            }
+            set={value => setData({ ...data, name: value })}
           />
 
           <Field
@@ -1323,23 +1215,18 @@ function AddMember({ onAdd }) {
             type="email"
             required
             value={data.email}
-            set={value =>
-              setData({ ...data, email: value })
-            }
+            set={value => setData({ ...data, email: value })}
           />
 
           <Field
             label="Temporary password"
             required
             value={data.password}
-            set={value =>
-              setData({ ...data, password: value })
-            }
+            set={value => setData({ ...data, password: value })}
           />
 
           <label>
             Role
-
             <select
               value={data.role}
               onChange={event =>
