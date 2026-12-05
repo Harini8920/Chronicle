@@ -1,0 +1,24 @@
+services:
+  - type: web
+    name: chronicle
+    runtime: python
+    plan: starter
+    buildCommand: pip install -r backend/requirements.txt && cd frontend && npm install && npm run build
+    startCommand: cd backend && uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    envVars:
+      - key: DATABASE_URL
+        value: sqlite:////var/data/chronicle.db
+      - key: UPLOAD_DIR
+        value: /var/data/uploads
+      - key: FRONTEND_DIST
+        value: ../frontend/dist
+      - key: JWT_SECRET
+        generateValue: true
+      - key: ADMIN_EMAIL
+        value: admin@chronicle.local
+      - key: ADMIN_PASSWORD
+        sync: false
+    disk:
+      name: chronicle-data
+      mountPath: /var/data
+      sizeGB: 1
