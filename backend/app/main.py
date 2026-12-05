@@ -52,10 +52,8 @@ from reportlab.platypus import (
     Image as ReportImage,
     Table,
     TableStyle,
-    PageBreak,
 )
 
-from reportlab.pdfgen import canvas
 from docx import Document
 
 
@@ -168,20 +166,22 @@ Base.metadata.create_all(engine)
 
 
 def migrate_event_import_columns():
-    """Add historical-source metadata without deleting existing event data."""
     existing_columns = {
         column["name"]
         for column in inspect(engine).get_columns("events")
     }
+
     with engine.begin() as connection:
         if "historical" not in existing_columns:
             connection.execute(text(
                 "ALTER TABLE events ADD COLUMN historical BOOLEAN NOT NULL DEFAULT FALSE"
             ))
+
         if "source_page_start" not in existing_columns:
             connection.execute(text(
                 "ALTER TABLE events ADD COLUMN source_page_start INTEGER"
             ))
+
         if "source_page_end" not in existing_columns:
             connection.execute(text(
                 "ALTER TABLE events ADD COLUMN source_page_end INTEGER"
@@ -197,7 +197,7 @@ migrate_event_import_columns()
 
 app = FastAPI(
     title="CHRONICLE API",
-    version="1.1.0",
+    version="1.2.0",
 )
 
 app.add_middleware(
@@ -238,8 +238,6 @@ def current_user(
     s: Session = Depends(db),
 ):
     try:
-        from jose import JWTError
-
         payload = jwt.decode(
             token,
             SECRET,
@@ -645,6 +643,12 @@ def delete_event(
             detail="Event not found",
         )
 
+    if event.historical:
+        raise HTTPException(
+            status_code=403,
+            detail="Historical master-report events cannot be deleted individually.",
+        )
+
     event.deleted = True
 
     s.commit()
@@ -674,6 +678,86 @@ def restore_event(
     s.commit()
 
     return event_json(event)
+
+
+@app.delete("/api/events/{eid}/permanent")
+def permanently_delete_event(
+    eid: int,
+    s: Session = Depends(db),
+    u=Depends(require("admin")),
+):
+    event = s.get(Event, eid)
+
+    if not event:
+        raise HTTPException(
+            status_code=404,
+            detail="Event not found",
+        )
+
+    if not event.deleted:
+        raise HTTPException(
+            status_code=400,
+            detail="Move the event to Recently Deleted before permanently deleting it.",
+        )
+
+    if event.historical:
+        raise HTTPException(
+            status_code=403,
+            detail="Historical master-report events cannot be permanently deleted individually.",
+        )
+
+    assets = (
+        s.query(Asset)
+        .filter_by(event_id=event.id)
+        .all()
+    )
+
+    files_to_remove = []
+    upload_root = UPLOAD_DIR.resolve()
+
+    for item in assets:
+        stored_name = item.stored_name or ""
+
+        if not stored_name or Path(stored_name).name != stored_name:
+            continue
+
+        file_path = UPLOAD_DIR / stored_name
+
+        try:
+            if file_path.parent.resolve() == upload_root:
+                files_to_remove.append(file_path)
+        except OSError:
+            continue
+
+    try:
+        for item in assets:
+            s.delete(item)
+
+        s.delete(event)
+        s.commit()
+
+    except Exception:
+        s.rollback()
+        raise HTTPException(
+            status_code=500,
+            detail="Permanent deletion failed. No uploaded files were removed.",
+        )
+
+    cleanup_warnings = []
+
+    for file_path in files_to_remove:
+        try:
+            if file_path.is_file() or file_path.is_symlink():
+                file_path.unlink()
+        except OSError:
+            cleanup_warnings.append(file_path.name)
+
+    return {
+        "ok": True,
+        "message": "Event permanently deleted.",
+        "deleted_assets": len(assets),
+        "cleanup_warnings": cleanup_warnings,
+    }
 
 
 # ============================================================
@@ -775,9 +859,15 @@ async def upload(
         event_id=event_id,
     )
 
-    s.add(asset)
-    s.commit()
-    s.refresh(asset)
+    try:
+        s.add(asset)
+        s.commit()
+        s.refresh(asset)
+    except Exception:
+        s.rollback()
+        if destination.exists():
+            destination.unlink()
+        raise
 
     return {
         "id": asset.id,
@@ -849,15 +939,22 @@ async def master_pdf(
     s: Session = Depends(db),
     u=Depends(require("admin")),
 ):
-    """Store the master report and import its eight historical event records."""
     if not (file.filename or "").lower().endswith(".pdf"):
-        raise HTTPException(status_code=400, detail="Upload a PDF")
+        raise HTTPException(
+            status_code=400,
+            detail="Upload a PDF",
+        )
 
     content = await file.read()
+
     try:
         reader = PdfReader(io.BytesIO(content))
+
         if len(reader.pages) < 49:
-            raise ValueError("The source report must contain at least 49 pages.")
+            raise ValueError(
+                "The source report must contain at least 49 pages."
+            )
+
     except Exception as exc:
         raise HTTPException(
             status_code=400,
@@ -882,6 +979,7 @@ async def master_pdf(
 
     imported_count = 0
     updated_count = 0
+
     try:
         for title, page_start, page_end in historical_definitions:
             event = (
@@ -892,11 +990,13 @@ async def master_pdf(
                 )
                 .first()
             )
+
             if event:
                 event.source_page_start = page_start
                 event.source_page_end = page_end
                 event.deleted = False
                 updated_count += 1
+
             else:
                 s.add(Event(
                     title=title,
@@ -912,6 +1012,7 @@ async def master_pdf(
                     source_page_start=page_start,
                     source_page_end=page_end,
                 ))
+
                 imported_count += 1
 
         profile_row = (
@@ -919,9 +1020,11 @@ async def master_pdf(
             .filter_by(key="master_pdf")
             .first()
         )
+
         if not profile_row:
             profile_row = Profile(key="master_pdf")
             s.add(profile_row)
+
         profile_row.value = stored_name
 
         import_marker = (
@@ -929,17 +1032,22 @@ async def master_pdf(
             .filter_by(key="master_pdf_imported_at")
             .first()
         )
+
         if not import_marker:
             import_marker = Profile(key="master_pdf_imported_at")
             s.add(import_marker)
+
         import_marker.value = datetime.utcnow().isoformat()
 
         s.commit()
         temporary_destination.replace(destination)
+
     except Exception:
         s.rollback()
+
         if temporary_destination.exists():
             temporary_destination.unlink()
+
         raise HTTPException(
             status_code=500,
             detail="Historical event import failed. The previous master PDF was kept.",
@@ -960,10 +1068,12 @@ async def master_pdf(
     }
 
 
+# ============================================================
+# PDF PAGE NUMBERING
+# ============================================================
 
 def add_page_number(pdf_canvas, document):
     pdf_canvas.saveState()
-
     pdf_canvas.setFont("Helvetica", 8)
     pdf_canvas.setFillColor(colors.grey)
 
@@ -976,9 +1086,12 @@ def add_page_number(pdf_canvas, document):
     pdf_canvas.restoreState()
 
 
+# ============================================================
+# EVENT PDF GENERATION
+# ============================================================
+
 def make_event_pdf(event, assets, session):
     buffer = io.BytesIO()
-
     styles = getSampleStyleSheet()
 
     title_style = ParagraphStyle(
@@ -1019,14 +1132,12 @@ def make_event_pdf(event, assets, session):
         author="CHRONICLE — AR/VR Club",
     )
 
-    story = []
-
-    story.append(
+    story = [
         Paragraph(
             escape(event.title or "Untitled Event"),
             title_style,
         )
-    )
+    ]
 
     fields = [
         ("Date", event.event_date),
@@ -1044,10 +1155,7 @@ def make_event_pdf(event, assets, session):
     for label, value in fields:
         if value:
             story.append(
-                Paragraph(
-                    escape(label),
-                    heading_style,
-                )
+                Paragraph(escape(label), heading_style)
             )
 
             safe_value = escape(str(value)).replace(
@@ -1056,10 +1164,7 @@ def make_event_pdf(event, assets, session):
             )
 
             story.append(
-                Paragraph(
-                    safe_value,
-                    body_style,
-                )
+                Paragraph(safe_value, body_style)
             )
 
     for item in assets:
@@ -1109,13 +1214,15 @@ def make_event_pdf(event, assets, session):
     )
 
     buffer.seek(0)
-
     return buffer
 
 
+# ============================================================
+# INDEX PDF
+# ============================================================
+
 def make_index_pdf(rows, index_pages_guess):
     buffer = io.BytesIO()
-
     styles = getSampleStyleSheet()
 
     title_style = ParagraphStyle(
@@ -1184,7 +1291,11 @@ def make_index_pdf(rows, index_pages_guess):
 
     table = Table(
         table_data,
-        colWidths=[0.55 * inch, 4.65 * inch, 1.05 * inch],
+        colWidths=[
+            0.55 * inch,
+            4.65 * inch,
+            1.05 * inch,
+        ],
         repeatRows=1,
     )
 
@@ -1215,7 +1326,6 @@ def make_index_pdf(rows, index_pages_guess):
     )
 
     buffer.seek(0)
-
     return buffer
 
 
@@ -1283,8 +1393,6 @@ def export(
                 detail="Could not read the original master PDF.",
             )
 
-        # The original index is page 1.
-        # Historical events begin on page 2.
         historical_records = (
             s.query(Event)
             .filter_by(
@@ -1295,11 +1403,17 @@ def export(
             .order_by(Event.source_page_start.asc())
             .all()
         )
+
         historical_events = [
-            (item.title, item.source_page_start, item.source_page_end)
+            (
+                item.title,
+                item.source_page_start,
+                item.source_page_end,
+            )
             for item in historical_records
             if item.source_page_start and item.source_page_end
         ]
+
         if len(historical_events) != 8:
             raise HTTPException(
                 status_code=400,
@@ -1315,9 +1429,10 @@ def export(
         new_event_rows = []
         new_event_page_count = 0
 
-        # Generate only newly authored events here. Historical events are
-        # inserted from their original source-PDF pages below.
-        for event in [item for item in events if not item.historical]:
+        for event in [
+            item for item in events
+            if not item.historical
+        ]:
             event_assets = [
                 asset
                 for asset in assets
@@ -1336,20 +1451,15 @@ def export(
             if page_count == 0:
                 continue
 
-            start = 0
-            end = page_count - 1
-
             new_event_rows.append({
                 "title": event.title,
-                "start": start,
-                "end": end,
+                "start": 0,
+                "end": page_count - 1,
             })
 
             generated_reports.append(event_buffer)
             new_event_page_count += page_count
 
-        # Calculate index page count.
-        # Repeat until the page ranges and index size stabilize.
         index_page_count = 1
 
         for _ in range(5):
@@ -1394,7 +1504,6 @@ def export(
 
             index_page_count = actual_index_pages
 
-        # Rebuild the index using the final page count.
         rows = []
         current_page = index_page_count + 1
 
@@ -1435,7 +1544,6 @@ def export(
                 detail="The contents page changed size unexpectedly. Try again.",
             )
 
-        # Assemble the final PDF.
         writer = PdfWriter()
 
         for page in index_reader.pages:
@@ -1448,8 +1556,6 @@ def export(
             for page in event_reader.pages:
                 writer.add_page(page)
 
-        # Preserve all original historical event pages.
-        # The original index is excluded.
         for page in master_reader.pages[1:]:
             writer.add_page(page)
 
@@ -1514,8 +1620,8 @@ def export(
             .all()
         )
 
-        for asset in event_assets:
-            image_path = UPLOAD_DIR / asset.stored_name
+        for item in event_assets:
+            image_path = UPLOAD_DIR / item.stored_name
 
             if (
                 image_path.is_file()
