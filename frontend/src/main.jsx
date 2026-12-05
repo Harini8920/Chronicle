@@ -2,14 +2,38 @@
 import React, { useEffect, useState, useRef } from "react";
 import { createRoot } from "react-dom/client";
 import {
-  Moon, Sun, LayoutDashboard, CalendarDays, FileText, Settings,
-  Users, Plus, Search, Download, Trash2, RotateCcw, Check,
-  LogOut, Upload, ChevronRight, Clock, ShieldCheck, Edit3, X,
-  Archive, Sparkles
+  Moon,
+  Sun,
+  LayoutDashboard,
+  CalendarDays,
+  FileText,
+  Settings,
+  Users,
+  Plus,
+  Search,
+  Download,
+  Trash2,
+  RotateCcw,
+  Check,
+  LogOut,
+  Upload,
+  ChevronRight,
+  Clock,
+  ShieldCheck,
+  Edit3,
+  X,
+  Archive,
+  Sparkles
 } from "lucide-react";
 import "./style.css";
 
 const API = import.meta.env.VITE_API_URL || "";
+
+const LOGO = {
+  chronicle: "/assets/chronicle-logo.png",
+  app: "/assets/chronicle-app-icon.png",
+  club: "/assets/arvr-club-logo.png"
+};
 
 function App() {
   const [token, setToken] = useState(localStorage.token || "");
@@ -27,6 +51,7 @@ function App() {
   const [editing, setEditing] = useState(null);
   const [notice, setNotice] = useState("");
 
+  // Master PDF upload state
   const [masterFile, setMasterFile] = useState(null);
   const [uploadingMaster, setUploadingMaster] = useState(false);
   const masterFileRef = useRef(null);
@@ -52,10 +77,12 @@ function App() {
 
   const [form, setForm] = useState(empty);
 
-  const headers = () => ({
-    "Content-Type": "application/json",
-    ...(token ? { Authorization: `Bearer ${token}` } : {})
-  });
+  function headers() {
+    return {
+      "Content-Type": "application/json",
+      ...(token ? { Authorization: `Bearer ${token}` } : {})
+    };
+  }
 
   async function api(path, opts = {}) {
     const response = await fetch(API + "/api" + path, {
@@ -68,7 +95,9 @@ function App() {
 
     if (!response.ok) {
       const data = await response.json().catch(() => ({}));
-      throw Error(data.detail || data.message || "Something went wrong.");
+      throw new Error(
+        data.detail || data.message || `Request failed (${response.status})`
+      );
     }
 
     return response.json();
@@ -86,7 +115,11 @@ function App() {
 
       if (me?.role === "admin") {
         const allEvents = await api("/events?include_deleted=true");
-        setDeleted(allEvents.filter(event => event.deleted));
+
+        setDeleted(
+          allEvents.filter(event => event.deleted)
+        );
+
         setUsers(await api("/users"));
       }
     } catch (error) {
@@ -94,11 +127,13 @@ function App() {
     }
   }
 
+  // Theme
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
     localStorage.theme = theme;
   }, [theme]);
 
+  // Restore login session
   useEffect(() => {
     if (token) {
       api("/me")
@@ -110,10 +145,14 @@ function App() {
     }
   }, []);
 
+  // Load dashboard data
   useEffect(() => {
-    if (me) refresh();
+    if (me) {
+      refresh();
+    }
   }, [me]);
 
+  // Login
   async function signIn(event) {
     event.preventDefault();
 
@@ -132,12 +171,17 @@ function App() {
     }
   }
 
+  // Logout
   function logout() {
     localStorage.removeItem("token");
     setToken("");
     setMe(null);
+    setEvents([]);
+    setDeleted([]);
+    setUsers([]);
   }
 
+  // Save event
   async function saveEvent(event) {
     event.preventDefault();
 
@@ -157,13 +201,16 @@ function App() {
       setModal(false);
       setEditing(null);
       setForm(empty);
+
       await refresh();
+
       setNotice("Event saved and submitted for approval.");
     } catch (error) {
       setNotice(error.message);
     }
   }
 
+  // Common actions
   async function act(path, method = "POST", body = {}) {
     try {
       await api(path, {
@@ -178,26 +225,33 @@ function App() {
     }
   }
 
+  // Export reports
   async function download(kind) {
     try {
-      const response = await fetch(API + `/api/export/${kind}`, {
-        headers: {
-          Authorization: `Bearer ${token}`
+      const response = await fetch(
+        API + `/api/export/${kind}`,
+        {
+          headers: headers()
         }
-      });
+      );
 
       if (!response.ok) {
         const data = await response.json().catch(() => ({}));
-        throw Error(data.detail || "Export failed.");
+
+        throw new Error(
+          data.detail || data.message || "Export failed."
+        );
       }
 
       const blob = await response.blob();
       const url = URL.createObjectURL(blob);
-      const anchor = document.createElement("a");
 
+      const anchor = document.createElement("a");
       anchor.href = url;
       anchor.download = `chronicle-report.${kind}`;
+      document.body.appendChild(anchor);
       anchor.click();
+      anchor.remove();
 
       URL.revokeObjectURL(url);
     } catch (error) {
@@ -205,15 +259,26 @@ function App() {
     }
   }
 
+  // Master PDF selection
+  function selectMasterPDF(event) {
+    const file = event.target.files?.[0] || null;
+
+    setMasterFile(file);
+    setNotice("");
+  }
+
+  // Master PDF upload
   async function uploadMasterPDF() {
     if (!masterFile) {
       setNotice("Please select your master PDF first.");
       return;
     }
 
-    if (masterFile.type !== "application/pdf" &&
-        !masterFile.name.toLowerCase().endsWith(".pdf")) {
-      setNotice("Only PDF files are accepted.");
+    if (
+      masterFile.type !== "application/pdf" &&
+      !masterFile.name.toLowerCase().endsWith(".pdf")
+    ) {
+      setNotice("Please select a valid PDF file.");
       return;
     }
 
@@ -227,6 +292,8 @@ function App() {
 
     try {
       const formData = new FormData();
+
+      // Backend expects the multipart field named "file".
       formData.append("file", masterFile);
 
       const response = await fetch(API + "/api/master-pdf", {
@@ -240,17 +307,12 @@ function App() {
       const data = await response.json().catch(() => ({}));
 
       if (!response.ok) {
-        throw Error(
+        throw new Error(
           data.detail ||
           data.message ||
           `Upload failed (HTTP ${response.status}).`
         );
       }
-
-      setNotice(
-        data.message ||
-        "Master PDF uploaded successfully. Historical event records have been imported."
-      );
 
       setMasterFile(null);
 
@@ -259,6 +321,11 @@ function App() {
       }
 
       await refresh();
+
+      setNotice(
+        data.message ||
+        "Master PDF uploaded successfully."
+      );
     } catch (error) {
       setNotice(error.message || "Unable to upload the master PDF.");
     } finally {
@@ -266,6 +333,7 @@ function App() {
     }
   }
 
+  // Navigation
   const nav = [
     ["dashboard", "Overview", LayoutDashboard],
     ["events", "Events", CalendarDays],
@@ -279,34 +347,58 @@ function App() {
       : [])
   ];
 
+  // Login screen
   if (!me) {
     return (
       <div className="login-shell">
         <div className="login-card">
-          <div className="brand-mark">C</div>
-          <p className="eyebrow">CLUB DOCUMENTATION PLATFORM</p>
-          <h1>CHRONICLE<span>.</span></h1>
+
+          <img
+            className="login-brand-logo"
+            src={LOGO.chronicle}
+            alt="CHRONICLE"
+          />
+
+          <p className="eyebrow">
+            CLUB DOCUMENTATION PLATFORM
+          </p>
+
+          <h1>
+            CHRONICLE<span>.</span>
+          </h1>
+
           <p className="muted">
-            Every event. Every achievement. One lasting record.
+            Every event. Every achievement.
+            One lasting record.
           </p>
 
           <form onSubmit={signIn}>
             <label>Email</label>
+
             <input
               type="email"
               value={login.email}
               onChange={event =>
-                setLogin({ ...login, email: event.target.value })
+                setLogin({
+                  ...login,
+                  email: event.target.value
+                })
               }
+              required
             />
 
             <label>Password</label>
+
             <input
               type="password"
               value={login.password}
               onChange={event =>
-                setLogin({ ...login, password: event.target.value })
+                setLogin({
+                  ...login,
+                  password: event.target.value
+                })
               }
+              required
             />
 
             <button className="primary full">
@@ -318,7 +410,9 @@ function App() {
             First launch: admin@chronicle.local · ChangeMe123!
           </p>
 
-          {notice && <p className="error">{notice}</p>}
+          {notice && (
+            <p className="error">{notice}</p>
+          )}
 
           <button
             className="theme-login"
@@ -326,7 +420,10 @@ function App() {
               setTheme(theme === "dark" ? "light" : "dark")
             }
           >
-            {theme === "dark" ? <Sun size={16} /> : <Moon size={16} />}
+            {theme === "dark"
+              ? <Sun size={16} />
+              : <Moon size={16} />}
+
             {theme === "dark" ? "Light" : "Dark"} mode
           </button>
         </div>
@@ -340,9 +437,17 @@ function App() {
 
   return (
     <div className="app">
+
+      {/* SIDEBAR */}
       <aside className="sidebar">
+
         <div className="brand">
-          <div className="brand-mark small">C</div>
+          <img
+            className="sidebar-brand-logo"
+            src={LOGO.app}
+            alt="CHRONICLE"
+          />
+
           <div>
             <b>CHRONICLE</b>
             <small>CLUB WORKSPACE</small>
@@ -350,7 +455,12 @@ function App() {
         </div>
 
         <div className="workspace">
-          <span className="avatar">AR</span>
+          <img
+            className="club-logo"
+            src={LOGO.club}
+            alt="AR/VR Club"
+          />
+
           <div>
             <b>AR/VR Club</b>
             <small>Pragati Engineering College</small>
@@ -366,20 +476,29 @@ function App() {
             onClick={() => setPage(id)}
           >
             <Icon size={18} />
+
             {label}
+
             {id === "trash" && deleted.length > 0 && (
-              <span className="count">{deleted.length}</span>
+              <span className="count">
+                {deleted.length}
+              </span>
             )}
           </button>
         ))}
 
         <div className="sidebar-bottom">
           <div className="user-mini">
-            <span className="avatar">{me.name?.[0]}</span>
+
+            <span className="avatar">
+              {me.name?.[0]}
+            </span>
+
             <div>
               <b>{me.name}</b>
               <small>{me.role}</small>
             </div>
+
             <button
               className="icon-btn"
               onClick={logout}
@@ -387,19 +506,26 @@ function App() {
             >
               <LogOut size={17} />
             </button>
+
           </div>
         </div>
       </aside>
 
+      {/* MAIN CONTENT */}
       <main className="main">
+
         <header className="topbar">
           <div>
             <span className="crumb">AR/VR CLUB</span>
             <ChevronRight size={14} />
-            <b>{nav.find(item => item[0] === page)?.[1] || "Workspace"}</b>
+
+            <b>
+              {nav.find(item => item[0] === page)?.[1] || "Workspace"}
+            </b>
           </div>
 
           <div className="top-actions">
+
             <span className="role-pill">
               <ShieldCheck size={14} />
               {me.role}
@@ -412,25 +538,39 @@ function App() {
               }
               title="Toggle theme"
             >
-              {theme === "dark" ? <Sun size={18} /> : <Moon size={18} />}
+              {theme === "dark"
+                ? <Sun size={18} />
+                : <Moon size={18} />}
             </button>
+
           </div>
         </header>
 
         <div className="content">
+
           {notice && (
-            <div className="notice" onClick={() => setNotice("")}>
+            <div
+              className="notice"
+              onClick={() => setNotice("")}
+            >
               {notice}
               <X size={15} />
             </div>
           )}
 
+          {/* DASHBOARD */}
           {page === "dashboard" && (
             <>
               <div className="welcome">
                 <div>
-                  <p className="eyebrow">YOUR CLUB, ORGANIZED</p>
-                  <h1>Good to see you, {me.name.split(" ")[0]}.</h1>
+                  <p className="eyebrow">
+                    YOUR CLUB, ORGANIZED
+                  </p>
+
+                  <h1>
+                    Good to see you, {me.name.split(" ")[0]}.
+                  </h1>
+
                   <p className="muted">
                     Keep every event documented, approved and ready to publish.
                   </p>
@@ -445,23 +585,31 @@ function App() {
                       setModal(true);
                     }}
                   >
-                    <Plus size={17} /> New event
+                    <Plus size={17} />
+                    New event
                   </button>
                 )}
               </div>
 
               <div className="stats">
-                <Stat label="Total events" value={events.length} icon={CalendarDays} />
+                <Stat
+                  label="Total events"
+                  value={events.length}
+                  icon={CalendarDays}
+                />
+
                 <Stat
                   label="Awaiting approval"
                   value={events.filter(e => e.status === "pending").length}
                   icon={Clock}
                 />
+
                 <Stat
                   label="Approved"
                   value={events.filter(e => e.status === "approved").length}
                   icon={Check}
                 />
+
                 <Stat
                   label="Recently deleted"
                   value={deleted.length}
@@ -472,9 +620,15 @@ function App() {
               <div className="section-head">
                 <div>
                   <h2>Recent events</h2>
-                  <p className="muted">Your latest club documentation</p>
+                  <p className="muted">
+                    Your latest club documentation
+                  </p>
                 </div>
-                <button className="text-btn" onClick={() => setPage("events")}>
+
+                <button
+                  className="text-btn"
+                  onClick={() => setPage("events")}
+                >
                   View all <ChevronRight size={15} />
                 </button>
               </div>
@@ -492,6 +646,7 @@ function App() {
             </>
           )}
 
+          {/* EVENTS */}
           {page === "events" && (
             <>
               <div className="page-head">
@@ -512,7 +667,8 @@ function App() {
                       setModal(true);
                     }}
                   >
-                    <Plus size={17} /> New event
+                    <Plus size={17} />
+                    New event
                   </button>
                 )}
               </div>
@@ -520,12 +676,14 @@ function App() {
               <div className="toolbar">
                 <div className="search">
                   <Search size={17} />
+
                   <input
                     placeholder="Search events..."
                     value={query}
                     onChange={event => setQuery(event.target.value)}
                   />
                 </div>
+
                 <span className="muted small-text">
                   {visible.length} records
                 </span>
@@ -544,6 +702,7 @@ function App() {
             </>
           )}
 
+          {/* REPORTS */}
           {page === "reports" && (
             <>
               <div className="page-head">
@@ -557,33 +716,55 @@ function App() {
               </div>
 
               <div className="export-grid">
+
                 <div className="export-card">
-                  <div className="export-icon"><FileText /></div>
+                  <div className="export-icon">
+                    <FileText />
+                  </div>
+
                   <h3>PDF report</h3>
+
                   <p className="muted">
                     Share-ready report with a contents page and event sections.
                   </p>
-                  <button className="primary" onClick={() => download("pdf")}>
-                    <Download size={16} /> Generate PDF
+
+                  <button
+                    className="primary"
+                    onClick={() => download("pdf")}
+                  >
+                    <Download size={16} />
+                    Generate PDF
                   </button>
                 </div>
 
                 <div className="export-card">
-                  <div className="export-icon doc"><FileText /></div>
+                  <div className="export-icon doc">
+                    <FileText />
+                  </div>
+
                   <h3>Word document</h3>
+
                   <p className="muted">
                     Editable DOCX version for further adjustments.
                   </p>
-                  <button className="secondary" onClick={() => download("docx")}>
-                    <Download size={16} /> Generate DOCX
+
+                  <button
+                    className="secondary"
+                    onClick={() => download("docx")}
+                  >
+                    <Download size={16} />
+                    Generate DOCX
                   </button>
                 </div>
+
               </div>
 
               <div className="callout">
                 <Sparkles size={18} />
+
                 <div>
                   <b>AI-assisted writing</b>
+
                   <p>
                     Draft content with your preferred AI tool, paste it into
                     the event form, review it, then submit it for approval.
@@ -594,6 +775,7 @@ function App() {
             </>
           )}
 
+          {/* CLUB SETTINGS */}
           {page === "settings" && (
             <>
               <div className="page-head">
@@ -610,12 +792,47 @@ function App() {
                 <h3>Club identity</h3>
 
                 <div className="form-grid">
-                  <ProfileField label="Institution" k="institution" profile={profile} set={setProfile} />
-                  <ProfileField label="Club name" k="club_name" profile={profile} set={setProfile} />
-                  <ProfileField label="Academic year" k="academic_year" profile={profile} set={setProfile} />
-                  <ProfileField label="Faculty coordinator" k="faculty_coordinator" profile={profile} set={setProfile} />
-                  <ProfileField label="Club president" k="president" profile={profile} set={setProfile} />
-                  <ProfileField label="Head of Department (HOD)" k="hod" profile={profile} set={setProfile} />
+                  <ProfileField
+                    label="Institution"
+                    k="institution"
+                    profile={profile}
+                    set={setProfile}
+                  />
+
+                  <ProfileField
+                    label="Club name"
+                    k="club_name"
+                    profile={profile}
+                    set={setProfile}
+                  />
+
+                  <ProfileField
+                    label="Academic year"
+                    k="academic_year"
+                    profile={profile}
+                    set={setProfile}
+                  />
+
+                  <ProfileField
+                    label="Faculty coordinator"
+                    k="faculty_coordinator"
+                    profile={profile}
+                    set={setProfile}
+                  />
+
+                  <ProfileField
+                    label="Club president"
+                    k="president"
+                    profile={profile}
+                    set={setProfile}
+                  />
+
+                  <ProfileField
+                    label="Head of Department (HOD)"
+                    k="hod"
+                    profile={profile}
+                    set={setProfile}
+                  />
                 </div>
 
                 <button
@@ -626,28 +843,28 @@ function App() {
                 </button>
 
                 <p className="hint">
-                  Changes apply to future events by default. Existing event
-                  records keep their saved names. Update selected historical
-                  events manually when required.
+                  Changes apply to future events by default.
+                  Existing event records keep their saved names.
+                  Update selected historical events manually when required.
                 </p>
               </div>
 
+              {/* MASTER PDF UPLOAD */}
               <div className="settings-card">
                 <h3>Master PDF source</h3>
+
                 <p className="muted">
-                  Store the original 49-page report safely. It will never be
-                  overwritten by generated reports.
+                  Store the original 49-page report safely.
+                  Uploading it imports the historical event records.
                 </p>
 
                 <div className="master-upload">
+
                   <input
                     ref={masterFileRef}
                     type="file"
                     accept=".pdf,application/pdf"
-                    onChange={event => {
-                      setMasterFile(event.target.files?.[0] || null);
-                      setNotice("");
-                    }}
+                    onChange={selectMasterPDF}
                     disabled={uploadingMaster}
                   />
 
@@ -665,18 +882,23 @@ function App() {
                     disabled={!masterFile || uploadingMaster}
                   >
                     <Upload size={16} />
-                    {uploadingMaster ? "Uploading..." : "Upload master PDF"}
+
+                    {uploadingMaster
+                      ? "Uploading master PDF..."
+                      : "Upload master PDF"}
                   </button>
+
                 </div>
 
                 <p className="hint">
-                  Uploading the master report will store the source PDF and
-                  import its historical event records.
+                  Select the original AR/VR Club All Reports.pdf file.
+                  Do not upload a generated report as the master source.
                 </p>
               </div>
             </>
           )}
 
+          {/* MEMBERS */}
           {page === "members" && (
             <>
               <div className="page-head">
@@ -694,12 +916,18 @@ function App() {
 
                 {users.map(user => (
                   <div className="member-row" key={user.id}>
-                    <span className="avatar">{user.name[0]}</span>
+                    <span className="avatar">
+                      {user.name[0]}
+                    </span>
+
                     <div className="member-info">
                       <b>{user.name}</b>
                       <small>{user.email}</small>
                     </div>
-                    <span className="role-pill">{user.role}</span>
+
+                    <span className="role-pill">
+                      {user.role}
+                    </span>
                   </div>
                 ))}
 
@@ -710,6 +938,7 @@ function App() {
                         method: "POST",
                         body: JSON.stringify(data)
                       });
+
                       await refresh();
                       setNotice("Member added.");
                     } catch (error) {
@@ -721,6 +950,7 @@ function App() {
             </>
           )}
 
+          {/* TRASH */}
           {page === "trash" && (
             <>
               <div className="page-head">
@@ -742,18 +972,28 @@ function App() {
               />
             </>
           )}
+
         </div>
       </main>
 
+      {/* EVENT MODAL */}
       {modal && (
         <div className="modal-backdrop">
-          <form className="event-modal" onSubmit={saveEvent}>
+
+          <form
+            className="event-modal"
+            onSubmit={saveEvent}
+          >
+
             <div className="modal-head">
               <div>
                 <p className="eyebrow">
                   {editing ? "CORRECT EVENT" : "NEW RECORD"}
                 </p>
-                <h2>{editing ? "Edit / redo event" : "Create event"}</h2>
+
+                <h2>
+                  {editing ? "Edit / redo event" : "Create event"}
+                </h2>
               </div>
 
               <button
@@ -766,22 +1006,63 @@ function App() {
             </div>
 
             <div className="form-grid">
-              <Field label="Event name" required value={form.title} set={value => setForm({ ...form, title: value })} />
-              <Field label="Date" type="date" value={form.event_date} set={value => setForm({ ...form, event_date: value })} />
-              <Field label="Time" value={form.start_time} set={value => setForm({ ...form, start_time: value })} />
-              <Field label="Venue" value={form.venue} set={value => setForm({ ...form, venue: value })} />
-              <Field label="Participants" value={form.participants} set={value => setForm({ ...form, participants: value })} />
-              <Field label="Resource persons" value={form.resource_persons} set={value => setForm({ ...form, resource_persons: value })} />
+              <Field
+                label="Event name"
+                required
+                value={form.title}
+                set={value => setForm({ ...form, title: value })}
+              />
+
+              <Field
+                label="Date"
+                type="date"
+                value={form.event_date}
+                set={value => setForm({ ...form, event_date: value })}
+              />
+
+              <Field
+                label="Time"
+                value={form.start_time}
+                set={value => setForm({ ...form, start_time: value })}
+              />
+
+              <Field
+                label="Venue"
+                value={form.venue}
+                set={value => setForm({ ...form, venue: value })}
+              />
+
+              <Field
+                label="Participants"
+                value={form.participants}
+                set={value => setForm({ ...form, participants: value })}
+              />
+
+              <Field
+                label="Resource persons"
+                value={form.resource_persons}
+                set={value => setForm({ ...form, resource_persons: value })}
+              />
             </div>
 
-            {["description", "objective", "activities", "outcomes", "highlights"].map(key => (
+            {[
+              "description",
+              "objective",
+              "activities",
+              "outcomes",
+              "highlights"
+            ].map(key => (
               <label className="wide-field" key={key}>
                 {key[0].toUpperCase() + key.slice(1)}
+
                 <textarea
                   rows="3"
                   value={form[key] || ""}
                   onChange={event =>
-                    setForm({ ...form, [key]: event.target.value })
+                    setForm({
+                      ...form,
+                      [key]: event.target.value
+                    })
                   }
                 />
               </label>
@@ -791,6 +1072,7 @@ function App() {
               <span className="hint">
                 Saved as draft, then submitted for admin approval.
               </span>
+
               <button
                 type="button"
                 className="secondary"
@@ -798,17 +1080,22 @@ function App() {
               >
                 Cancel
               </button>
+
               <button className="primary">
-                <Check size={16} /> Save & submit
+                <Check size={16} />
+                Save & submit
               </button>
             </div>
+
           </form>
         </div>
       )}
+
     </div>
   );
 }
 
+// STAT CARD
 function Stat({ label, value, icon: Icon }) {
   return (
     <div className="stat">
@@ -816,11 +1103,15 @@ function Stat({ label, value, icon: Icon }) {
         <span>{label}</span>
         <strong>{value}</strong>
       </div>
-      <div className="stat-icon"><Icon size={19} /></div>
+
+      <div className="stat-icon">
+        <Icon size={19} />
+      </div>
     </div>
   );
 }
 
+// EVENT TABLE
 function EventTable({ events, me, edit, act, trash = false }) {
   if (!events.length) {
     return (
@@ -844,6 +1135,7 @@ function EventTable({ events, me, edit, act, trash = false }) {
             <th></th>
           </tr>
         </thead>
+
         <tbody>
           {events.map(event => (
             <tr key={event.id}>
@@ -851,26 +1143,34 @@ function EventTable({ events, me, edit, act, trash = false }) {
                 <b>{event.title}</b>
                 <small>{event.venue || "Venue not added"}</small>
               </td>
+
               <td>{event.event_date || "—"}</td>
+
               <td>
                 <span className={`status ${event.status}`}>
                   {event.status}
                 </span>
               </td>
+
               <td>#{event.created_by}</td>
+
               <td>
                 <div className="row-actions">
+
                   {trash ? (
                     <button
                       className="icon-btn"
                       title="Restore"
-                      onClick={() => act(`/events/${event.id}/restore`)}
+                      onClick={() =>
+                        act(`/events/${event.id}/restore`)
+                      }
                     >
                       <RotateCcw size={16} />
                     </button>
                   ) : (
                     <>
-                      {(me.role === "admin" || me.id === event.created_by) && (
+                      {(me.role === "admin" ||
+                        me.id === event.created_by) && (
                         <button
                           className="icon-btn"
                           title="Edit / redo"
@@ -880,15 +1180,18 @@ function EventTable({ events, me, edit, act, trash = false }) {
                         </button>
                       )}
 
-                      {me.role === "admin" && event.status === "pending" && (
+                      {me.role === "admin" &&
+                        event.status === "pending" && (
                         <>
                           <button
                             className="icon-btn good"
                             title="Approve"
                             onClick={() =>
-                              act(`/events/${event.id}/approve`, "POST", {
-                                approved: true
-                              })
+                              act(
+                                `/events/${event.id}/approve`,
+                                "POST",
+                                { approved: true }
+                              )
                             }
                           >
                             <Check size={16} />
@@ -898,9 +1201,11 @@ function EventTable({ events, me, edit, act, trash = false }) {
                             className="icon-btn"
                             title="Reject"
                             onClick={() =>
-                              act(`/events/${event.id}/approve`, "POST", {
-                                approved: false
-                              })
+                              act(
+                                `/events/${event.id}/approve`,
+                                "POST",
+                                { approved: false }
+                              )
                             }
                           >
                             <X size={16} />
@@ -913,7 +1218,9 @@ function EventTable({ events, me, edit, act, trash = false }) {
                           className="icon-btn danger"
                           title="Move to recently deleted"
                           onClick={() =>
-                            confirm("Move this event to Recently Deleted?") &&
+                            window.confirm(
+                              "Move this event to Recently Deleted?"
+                            ) &&
                             act(`/events/${event.id}`, "DELETE")
                           }
                         >
@@ -922,6 +1229,7 @@ function EventTable({ events, me, edit, act, trash = false }) {
                       )}
                     </>
                   )}
+
                 </div>
               </td>
             </tr>
@@ -932,10 +1240,18 @@ function EventTable({ events, me, edit, act, trash = false }) {
   );
 }
 
-function Field({ label, value, set, type = "text", required = false }) {
+// FORM FIELD
+function Field({
+  label,
+  value,
+  set,
+  type = "text",
+  required = false
+}) {
   return (
     <label>
       {label}{required && " *"}
+
       <input
         required={required}
         type={type}
@@ -946,18 +1262,26 @@ function Field({ label, value, set, type = "text", required = false }) {
   );
 }
 
+// PROFILE FIELD
 function ProfileField({ label, k, profile, set }) {
   return (
     <Field
       label={label}
       value={profile[k] || ""}
-      set={value => set({ ...profile, [k]: value })}
+      set={value =>
+        set({
+          ...profile,
+          [k]: value
+        })
+      }
     />
   );
 }
 
+// ADD MEMBER
 function AddMember({ onAdd }) {
   const [show, setShow] = useState(false);
+
   const [data, setData] = useState({
     name: "",
     email: "",
@@ -972,7 +1296,8 @@ function AddMember({ onAdd }) {
         className="secondary add-member"
         onClick={() => setShow(!show)}
       >
-        <Plus size={16} /> Add member
+        <Plus size={16} />
+        Add member
       </button>
 
       {show && (
@@ -984,16 +1309,44 @@ function AddMember({ onAdd }) {
             setShow(false);
           }}
         >
-          <Field label="Full name" value={data.name} set={value => setData({ ...data, name: value })} />
-          <Field label="Email" value={data.email} set={value => setData({ ...data, email: value })} />
-          <Field label="Temporary password" value={data.password} set={value => setData({ ...data, password: value })} />
+          <Field
+            label="Full name"
+            required
+            value={data.name}
+            set={value =>
+              setData({ ...data, name: value })
+            }
+          />
+
+          <Field
+            label="Email"
+            type="email"
+            required
+            value={data.email}
+            set={value =>
+              setData({ ...data, email: value })
+            }
+          />
+
+          <Field
+            label="Temporary password"
+            required
+            value={data.password}
+            set={value =>
+              setData({ ...data, password: value })
+            }
+          />
 
           <label>
             Role
+
             <select
               value={data.role}
               onChange={event =>
-                setData({ ...data, role: event.target.value })
+                setData({
+                  ...data,
+                  role: event.target.value
+                })
               }
             >
               <option value="editor">Editor</option>
@@ -1002,7 +1355,9 @@ function AddMember({ onAdd }) {
             </select>
           </label>
 
-          <button className="primary">Create account</button>
+          <button className="primary">
+            Create account
+          </button>
         </form>
       )}
     </>
