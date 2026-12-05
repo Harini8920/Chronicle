@@ -49,10 +49,18 @@ from reportlab.platypus import (
     SimpleDocTemplate,
     Paragraph,
     Spacer,
+    PageBreak,
+    KeepTogether,
     Image as ReportImage,
     Table,
     TableStyle,
 )
+from PIL import Image as PILImage
+from docx.shared import Inches, Pt, RGBColor
+from docx.enum.text import WD_ALIGN_PARAGRAPH
+from docx.enum.table import WD_TABLE_ALIGNMENT, WD_CELL_VERTICAL_ALIGNMENT
+from docx.oxml import OxmlElement
+from docx.oxml.ns import qn
 
 from docx import Document
 
@@ -158,8 +166,9 @@ class Asset(Base):
     id = Column(Integer, primary_key=True)
     filename = Column(String(255), nullable=False)
     stored_name = Column(String(255), nullable=False)
-    kind = Column(String(40), default="event")
+    kind = Column(String(40), default="gallery")
     event_id = Column(Integer, nullable=True)
+    caption = Column(String(500), default="")
 
 
 Base.metadata.create_all(engine)
@@ -189,6 +198,19 @@ def migrate_event_import_columns():
 
 
 migrate_event_import_columns()
+
+def migrate_asset_caption():
+    existing_columns = {
+        column["name"]
+        for column in inspect(engine).get_columns("assets")
+    }
+    if "caption" not in existing_columns:
+        with engine.begin() as connection:
+            connection.execute(text(
+                "ALTER TABLE assets ADD COLUMN caption VARCHAR(500) DEFAULT ''"
+            ))
+
+migrate_asset_caption()
 
 
 # ============================================================
@@ -806,46 +828,34 @@ def put_profile(
 @app.post("/api/upload")
 async def upload(
     file: UploadFile = File(...),
-    kind: str = Form("event"),
+    kind: str = Form("gallery"),
     event_id: Optional[int] = Form(None),
+    caption: str = Form(""),
     s: Session = Depends(db),
     u=Depends(require("admin", "editor")),
 ):
     extension = Path(file.filename or "").suffix.lower()
-
-    allowed = [
-        ".pdf",
-        ".png",
-        ".jpg",
-        ".jpeg",
-        ".webp",
-        ".docx",
-    ]
-
+    allowed = [".pdf", ".png", ".jpg", ".jpeg", ".webp", ".docx"]
     if extension not in allowed:
-        raise HTTPException(
-            status_code=400,
-            detail="Unsupported file type",
-        )
+        raise HTTPException(status_code=400, detail="Unsupported file type")
+
+    allowed_kinds = ["poster", "resource_person", "gallery", "document", "event"]
+    if kind not in allowed_kinds:
+        raise HTTPException(status_code=400, detail="Invalid upload category")
+    if kind in ["poster", "resource_person", "gallery", "event"] and extension not in [".png", ".jpg", ".jpeg", ".webp"]:
+        raise HTTPException(status_code=400, detail="This category accepts image files only")
 
     if event_id is not None:
         event = s.get(Event, event_id)
-
         if not event or event.deleted:
-            raise HTTPException(
-                status_code=404,
-                detail="Event not found",
-            )
-
+            raise HTTPException(status_code=404, detail="Event not found")
         if u.role != "admin" and event.created_by != u.id:
-            raise HTTPException(
-                status_code=403,
-                detail="You cannot upload to this event",
-            )
+            raise HTTPException(status_code=403, detail="You cannot upload to this event")
+        if event.status == "approved" and u.role != "admin":
+            raise HTTPException(status_code=403, detail="Approved events require admin changes")
 
     stored_name = f"{uuid.uuid4().hex}{extension}"
     destination = UPLOAD_DIR / stored_name
-
     try:
         with destination.open("wb") as output:
             shutil.copyfileobj(file.file, output)
@@ -857,8 +867,8 @@ async def upload(
         stored_name=stored_name,
         kind=kind,
         event_id=event_id,
+        caption=(caption or Path(file.filename or stored_name).stem)[:500],
     )
-
     try:
         s.add(asset)
         s.commit()
@@ -872,8 +882,62 @@ async def upload(
     return {
         "id": asset.id,
         "filename": asset.filename,
+        "kind": asset.kind,
+        "caption": asset.caption,
         "url": f"/api/assets/{asset.id}",
     }
+
+
+@app.get("/api/events/{eid}/assets")
+def event_assets(
+    eid: int,
+    s: Session = Depends(db),
+    u=Depends(current_user),
+):
+    event = s.get(Event, eid)
+    if not event or event.deleted:
+        raise HTTPException(status_code=404, detail="Event not found")
+    if u.role == "viewer" and event.status != "approved":
+        raise HTTPException(status_code=403, detail="This event is not approved")
+    if u.role == "editor" and event.created_by != u.id and event.status != "approved":
+        raise HTTPException(status_code=403, detail="You cannot access this event")
+    return [{
+        "id": item.id,
+        "filename": item.filename,
+        "kind": item.kind,
+        "caption": item.caption or "",
+        "url": f"/api/assets/{item.id}",
+    } for item in s.query(Asset).filter_by(event_id=eid).order_by(Asset.id.asc()).all()]
+
+
+@app.delete("/api/assets/{aid}")
+def delete_asset(
+    aid: int,
+    s: Session = Depends(db),
+    u=Depends(require("admin", "editor")),
+):
+    item = s.get(Asset, aid)
+    if not item:
+        raise HTTPException(status_code=404, detail="File not found")
+    if item.event_id is not None:
+        event = s.get(Event, item.event_id)
+        if not event or event.deleted:
+            raise HTTPException(status_code=404, detail="Event not found")
+        if u.role != "admin" and event.created_by != u.id:
+            raise HTTPException(status_code=403, detail="You cannot remove this file")
+        if event.status == "approved" and u.role != "admin":
+            raise HTTPException(status_code=403, detail="Approved event files require admin changes")
+    stored_name = item.stored_name
+    s.delete(item)
+    s.commit()
+    if stored_name and Path(stored_name).name == stored_name:
+        path = UPLOAD_DIR / stored_name
+        try:
+            if path.is_file():
+                path.unlink()
+        except OSError:
+            pass
+    return {"ok": True, "message": "Attachment removed"}
 
 
 @app.get("/api/assets/{aid}")
@@ -1090,129 +1154,157 @@ def add_page_number(pdf_canvas, document):
 # EVENT PDF GENERATION
 # ============================================================
 
+def _image_stream(path):
+    """Return a normalized JPEG stream so PNG/JPEG/WEBP work consistently."""
+    with PILImage.open(path) as source:
+        image = source.convert("RGB")
+        stream = io.BytesIO()
+        image.save(stream, format="JPEG", quality=90)
+        stream.seek(0)
+        return stream
+
+
+def _asset_image(asset, max_width, max_height):
+    path = UPLOAD_DIR / asset.stored_name
+    if not path.is_file() or path.suffix.lower() not in [".png", ".jpg", ".jpeg", ".webp"]:
+        return None
+    try:
+        stream = _image_stream(path)
+        reader = ImageReader(stream)
+        width, height = reader.getSize()
+        scale = min(max_width / width, max_height / height)
+        image = ReportImage(stream, width=width * scale, height=height * scale)
+        image.hAlign = "CENTER"
+        return image
+    except Exception:
+        return None
+
+
 def make_event_pdf(event, assets, session):
     buffer = io.BytesIO()
     styles = getSampleStyleSheet()
+    navy = colors.HexColor("#142B4A")
+    blue = colors.HexColor("#2864D7")
+    pale = colors.HexColor("#EEF4FC")
+    title_style = ParagraphStyle("ChronicleEventTitle", parent=styles["Title"], fontName="Helvetica-Bold", fontSize=25, leading=31, textColor=navy, alignment=1, spaceAfter=15)
+    section_style = ParagraphStyle("ChronicleSection", parent=styles["Heading2"], fontName="Helvetica-Bold", fontSize=15, leading=19, textColor=navy, spaceBefore=12, spaceAfter=8)
+    body_style = ParagraphStyle("ChronicleBody", parent=styles["BodyText"], fontName="Helvetica", fontSize=9.5, leading=14, textColor=colors.HexColor("#27364A"), spaceAfter=8)
+    small_style = ParagraphStyle("ChronicleSmall", parent=body_style, fontSize=8, leading=11, alignment=1)
+    kicker_style = ParagraphStyle("ChronicleKicker", parent=body_style, fontName="Helvetica-Bold", fontSize=9, leading=12, textColor=blue, alignment=1, spaceAfter=8)
 
-    title_style = ParagraphStyle(
-        "ChronicleTitle",
-        parent=styles["Title"],
-        fontSize=21,
-        leading=27,
-        alignment=1,
-        spaceAfter=22,
-    )
+    profile = {row.key: row.value for row in session.query(Profile).all()}
+    institution = profile.get("institution", "PRAGATI UNIVERSITY")
+    department = profile.get("department", "Department of Computer Science Engineering")
+    club = profile.get("club_name", "AR/VR CLUB")
+    footer_label = f"{institution.upper()}  |  {club.upper()} • EVENT REPORT"
 
-    heading_style = ParagraphStyle(
-        "ChronicleHeading",
-        parent=styles["Heading2"],
-        fontSize=13,
-        leading=17,
-        textColor=colors.HexColor("#34495E"),
-        spaceBefore=12,
-        spaceAfter=6,
-    )
+    def page_chrome(canvas, doc):
+        canvas.saveState()
+        page_w, page_h = A4
+        canvas.setStrokeColor(colors.HexColor("#D9E2EF"))
+        canvas.setLineWidth(0.7)
+        canvas.line(42, page_h - 34, page_w - 42, page_h - 34)
+        canvas.setFont("Helvetica-Bold", 8)
+        canvas.setFillColor(navy)
+        canvas.drawString(44, page_h - 27, club.upper())
+        canvas.setFont("Helvetica", 8)
+        canvas.setFillColor(colors.HexColor("#64748B"))
+        canvas.drawRightString(page_w - 44, page_h - 27, f"{doc.page:02d}")
+        canvas.line(42, 35, page_w - 42, 35)
+        canvas.setFont("Helvetica-Bold", 6.8)
+        canvas.drawString(44, 23, institution.upper())
+        canvas.setFont("Helvetica", 6.8)
+        canvas.drawRightString(page_w - 44, 23, f"{club.upper()} • MONTHLY ACTIVITY REPORT")
+        canvas.restoreState()
 
-    body_style = ParagraphStyle(
-        "ChronicleBody",
-        parent=styles["BodyText"],
-        fontSize=10,
-        leading=15,
-        spaceAfter=9,
-    )
-
-    document = SimpleDocTemplate(
-        buffer,
-        pagesize=A4,
-        rightMargin=50,
-        leftMargin=50,
-        topMargin=55,
-        bottomMargin=48,
-        title=event.title,
-        author="CHRONICLE — AR/VR Club",
-    )
-
+    document = SimpleDocTemplate(buffer, pagesize=A4, rightMargin=48, leftMargin=48, topMargin=58, bottomMargin=52, title=event.title, author=f"{institution} — {club}")
     story = [
-        Paragraph(
-            escape(event.title or "Untitled Event"),
-            title_style,
-        )
+        Spacer(1, 24),
+        Paragraph(escape(institution.upper()), kicker_style),
+        Paragraph(escape(department), ParagraphStyle("dept", parent=small_style, fontSize=9)),
+        Paragraph(escape(club.upper()), kicker_style),
+        Spacer(1, 22),
+        Paragraph(escape(event.title or "Untitled Event"), title_style),
+        Paragraph("EVENT REPORT", kicker_style),
     ]
 
-    fields = [
-        ("Date", event.event_date),
-        ("Time", event.start_time),
-        ("Venue", event.venue),
-        ("Participants", event.participants),
-        ("Resource Persons", event.resource_persons),
-        ("Overview", event.description),
-        ("Objective", event.objective),
-        ("Activities", event.activities),
-        ("Outcomes", event.outcomes),
-        ("Highlights", event.highlights),
-    ]
-
-    for label, value in fields:
+    detail_rows = []
+    for label, value in [("DATE", event.event_date), ("TIME", event.start_time), ("VENUE", event.venue), ("PARTICIPANTS", event.participants)]:
         if value:
-            story.append(
-                Paragraph(escape(label), heading_style)
-            )
+            detail_rows.append([Paragraph(f"<b>{label}</b>", body_style), Paragraph(escape(str(value)), body_style)])
+    if detail_rows:
+        details = Table(detail_rows, colWidths=[1.35 * inch, 4.7 * inch], hAlign="CENTER")
+        details.setStyle(TableStyle([("BACKGROUND", (0, 0), (0, -1), pale), ("BOX", (0, 0), (-1, -1), 0.6, colors.HexColor("#D8E2F0")), ("INNERGRID", (0, 0), (-1, -1), 0.35, colors.HexColor("#D8E2F0")), ("VALIGN", (0, 0), (-1, -1), "TOP"), ("LEFTPADDING", (0, 0), (-1, -1), 9), ("RIGHTPADDING", (0, 0), (-1, -1), 9), ("TOPPADDING", (0, 0), (-1, -1), 7), ("BOTTOMPADDING", (0, 0), (-1, -1), 7)]))
+        story.extend([Spacer(1, 12), details])
 
-            safe_value = escape(str(value)).replace(
-                "\n",
-                "<br/>",
-            )
+    def add_text_section(label, value):
+        if value and str(value).strip():
+            story.append(Paragraph(escape(label.upper()), section_style))
+            story.append(Paragraph(escape(str(value)).replace("\n", "<br/>"), body_style))
 
-            story.append(
-                Paragraph(safe_value, body_style)
-            )
+    add_text_section("Event Overview", event.description)
+    add_text_section("Objectives", event.objective)
+    add_text_section("Activities and Proceedings", event.activities)
+    add_text_section("Outcomes", event.outcomes)
+    add_text_section("Highlights", event.highlights)
+    if event.resource_persons:
+        add_text_section("Resource Persons", event.resource_persons)
 
-    for item in assets:
-        if item.event_id != event.id:
-            continue
+    posters = [a for a in assets if a.event_id == event.id and a.kind == "poster"]
+    resources = [a for a in assets if a.event_id == event.id and a.kind == "resource_person"]
+    gallery = [a for a in assets if a.event_id == event.id and a.kind in ["gallery", "event"]]
+    other_images = [a for a in assets if a.event_id == event.id and a.kind not in ["poster", "resource_person", "gallery", "event", "document"]]
+    gallery.extend(other_images)
 
-        image_path = UPLOAD_DIR / item.stored_name
+    if posters:
+        story.extend([PageBreak(), Paragraph("EVENT POSTER", section_style)])
+        for asset in posters:
+            image = _asset_image(asset, 6.0 * inch, 7.0 * inch)
+            if image:
+                story.extend([image, Spacer(1, 12)])
+                if asset.caption:
+                    story.append(Paragraph(escape(asset.caption), small_style))
 
-        if (
-            not image_path.is_file()
-            or image_path.suffix.lower()
-            not in [".png", ".jpg", ".jpeg", ".webp"]
-        ):
-            continue
+    if resources:
+        story.extend([PageBreak(), Paragraph("RESOURCE PERSONS", section_style)])
+        resource_cells = []
+        for asset in resources:
+            image = _asset_image(asset, 2.5 * inch, 3.2 * inch)
+            if image:
+                caption = Paragraph(escape(asset.caption or asset.filename), small_style)
+                resource_cells.append([image, caption])
+        for offset in range(0, len(resource_cells), 2):
+            pair = resource_cells[offset:offset + 2]
+            while len(pair) < 2:
+                pair.append("")
+            table = Table([[pair[0], pair[1]]], colWidths=[3.0 * inch, 3.0 * inch])
+            table.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP"), ("ALIGN", (0, 0), (-1, -1), "CENTER"), ("LEFTPADDING", (0, 0), (-1, -1), 8), ("RIGHTPADDING", (0, 0), (-1, -1), 8), ("TOPPADDING", (0, 0), (-1, -1), 8)]))
+            story.append(table)
+            story.append(Spacer(1, 12))
 
-        try:
-            image_reader = ImageReader(str(image_path))
-            image_width, image_height = image_reader.getSize()
+    if gallery:
+        story.extend([PageBreak(), Paragraph("PHOTO GALLERY", section_style)])
+        gallery_cells = []
+        for asset in gallery:
+            image = _asset_image(asset, 2.85 * inch, 2.05 * inch)
+            if image:
+                gallery_cells.append([image, Paragraph(escape(asset.caption or asset.filename), small_style)])
+        for offset in range(0, len(gallery_cells), 4):
+            batch = gallery_cells[offset:offset + 4]
+            rows = []
+            for row_start in range(0, len(batch), 2):
+                pair = batch[row_start:row_start + 2]
+                while len(pair) < 2:
+                    pair.append("")
+                rows.append(pair)
+            table = Table(rows, colWidths=[3.0 * inch, 3.0 * inch], rowHeights=None)
+            table.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP"), ("ALIGN", (0, 0), (-1, -1), "CENTER"), ("LEFTPADDING", (0, 0), (-1, -1), 7), ("RIGHTPADDING", (0, 0), (-1, -1), 7), ("TOPPADDING", (0, 0), (-1, -1), 10), ("BOTTOMPADDING", (0, 0), (-1, -1), 12)]))
+            story.append(table)
+            if offset + 4 < len(gallery_cells):
+                story.append(PageBreak())
+                story.append(Paragraph("PHOTO GALLERY", section_style))
 
-            max_width = 6.0 * inch
-            max_height = 3.8 * inch
-
-            scale = min(
-                max_width / image_width,
-                max_height / image_height,
-            )
-
-            story.append(Spacer(1, 10))
-
-            story.append(
-                ReportImage(
-                    str(image_path),
-                    width=image_width * scale,
-                    height=image_height * scale,
-                )
-            )
-
-            story.append(Spacer(1, 10))
-
-        except Exception:
-            continue
-
-    document.build(
-        story,
-        onFirstPage=add_page_number,
-        onLaterPages=add_page_number,
-    )
-
+    document.build(story, onFirstPage=page_chrome, onLaterPages=page_chrome)
     buffer.seek(0)
     return buffer
 
@@ -1573,68 +1665,126 @@ def export(
     # ========================================================
 
     document = Document()
+    profile = {row.key: row.value for row in s.query(Profile).all()}
+    institution = profile.get("institution", "PRAGATI UNIVERSITY")
+    department = profile.get("department", "Department of Computer Science Engineering")
+    club = profile.get("club_name", "AR/VR CLUB")
 
-    document.add_heading("CHRONICLE", 0)
-    document.add_paragraph("AR/VR CLUB — EVENT REPORT")
+    section = document.sections[0]
+    section.top_margin = Inches(0.72)
+    section.bottom_margin = Inches(0.72)
+    section.left_margin = Inches(0.78)
+    section.right_margin = Inches(0.78)
+    header = section.header.paragraphs[0]
+    header.text = f"{institution.upper()}  |  {club.upper()}"
+    header.alignment = WD_ALIGN_PARAGRAPH.LEFT
+    for run in header.runs:
+        run.bold = True
+        run.font.size = Pt(8)
+        run.font.color.rgb = RGBColor(20, 43, 74)
+    footer = section.footer.paragraphs[0]
+    footer.text = f"{institution.upper()}  •  {club.upper()} MONTHLY ACTIVITY REPORT"
+    footer.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    for run in footer.runs:
+        run.font.size = Pt(7)
+        run.font.color.rgb = RGBColor(100, 116, 139)
 
-    document.add_heading("Contents", 1)
+    normal = document.styles["Normal"]
+    normal.font.name = "Aptos"
+    normal.font.size = Pt(10)
+    normal.font.color.rgb = RGBColor(39, 54, 74)
+    for style_name in ["Heading 1", "Heading 2"]:
+        style = document.styles[style_name]
+        style.font.name = "Aptos Display"
+        style.font.color.rgb = RGBColor(20, 43, 74)
 
+    title = document.add_paragraph()
+    title.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    run = title.add_run(institution.upper())
+    run.bold = True
+    run.font.size = Pt(12)
+    run.font.color.rgb = RGBColor(40, 100, 215)
+    p = document.add_paragraph()
+    p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    p.add_run(department).italic = True
+    p = document.add_paragraph()
+    p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    run = p.add_run(club.upper() + " — EVENT REPORTS")
+    run.bold = True
+    run.font.size = Pt(20)
+    run.font.color.rgb = RGBColor(20, 43, 74)
+    document.add_paragraph("Every event. Every achievement. One lasting record.").alignment = WD_ALIGN_PARAGRAPH.CENTER
+    document.add_page_break()
+
+    document.add_heading("CONTENTS", 1)
+    contents = document.add_table(rows=1, cols=3)
+    contents.alignment = WD_TABLE_ALIGNMENT.CENTER
+    contents.style = "Light Shading Accent 1"
+    for cell, value in zip(contents.rows[0].cells, ["S.No.", "Event", "Date"]):
+        cell.text = value
     for number, event in enumerate(events, 1):
-        document.add_paragraph(
-            f"{number}. {event.title} — {event.event_date}"
-        )
+        cells = contents.add_row().cells
+        cells[0].text = str(number)
+        cells[1].text = event.title
+        cells[2].text = event.event_date or "—"
+
+    def add_docx_asset(asset, width=5.8):
+        path = UPLOAD_DIR / asset.stored_name
+        if not path.is_file():
+            return
+        try:
+            stream = _image_stream(path)
+            paragraph = document.add_paragraph()
+            paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
+            paragraph.add_run().add_picture(stream, width=Inches(width))
+            if asset.caption:
+                caption = document.add_paragraph(asset.caption)
+                caption.alignment = WD_ALIGN_PARAGRAPH.CENTER
+                for r in caption.runs:
+                    r.italic = True
+                    r.font.size = Pt(8)
+        except Exception:
+            return
 
     for event in events:
         document.add_page_break()
-        document.add_heading(event.title, 0)
-
+        heading = document.add_heading(event.title, 0)
+        heading.alignment = WD_ALIGN_PARAGRAPH.CENTER
         if event.historical:
-            document.add_paragraph(
-                "Historical source: original master PDF, pages "
-                f"{event.source_page_start}–{event.source_page_end}. "
-                "The original formatted pages are preserved in the PDF export."
-            )
+            p = document.add_paragraph()
+            p.add_run("Historical source record. ").bold = True
+            p.add_run(f"Original report pages {event.source_page_start}–{event.source_page_end} are preserved unchanged in the PDF master report. This DOCX contains the available catalogue information; the original PDF page design is not converted into editable Word elements.")
             continue
 
-        fields = [
-            ("Date", event.event_date),
-            ("Time", event.start_time),
-            ("Venue", event.venue),
-            ("Participants", event.participants),
-            ("Resource persons", event.resource_persons),
-            ("Overview", event.description),
-            ("Objective", event.objective),
-            ("Activities", event.activities),
-            ("Outcomes", event.outcomes),
-            ("Highlights", event.highlights),
-        ]
-
-        for label, value in fields:
+        details = document.add_table(rows=0, cols=2)
+        details.style = "Light Shading Accent 1"
+        for label, value in [("Date", event.event_date), ("Time", event.start_time), ("Venue", event.venue), ("Participants", event.participants)]:
             if value:
+                cells = details.add_row().cells
+                cells[0].text = label
+                cells[1].text = str(value)
+
+        for label, value in [("Event Overview", event.description), ("Objectives", event.objective), ("Activities and Proceedings", event.activities), ("Outcomes", event.outcomes), ("Highlights", event.highlights), ("Resource Persons", event.resource_persons)]:
+            if value and str(value).strip():
                 document.add_heading(label, 2)
                 document.add_paragraph(str(value))
 
-        event_assets = (
-            s.query(Asset)
-            .filter_by(event_id=event.id)
-            .all()
-        )
-
-        for item in event_assets:
-            image_path = UPLOAD_DIR / item.stored_name
-
-            if (
-                image_path.is_file()
-                and image_path.suffix.lower()
-                in [".png", ".jpg", ".jpeg"]
-            ):
-                try:
-                    document.add_picture(
-                        str(image_path),
-                        width=inch * 5,
-                    )
-                except Exception:
-                    continue
+        event_assets = s.query(Asset).filter_by(event_id=event.id).order_by(Asset.id.asc()).all()
+        posters = [a for a in event_assets if a.kind == "poster"]
+        resources = [a for a in event_assets if a.kind == "resource_person"]
+        gallery = [a for a in event_assets if a.kind in ["gallery", "event"]]
+        if posters:
+            document.add_heading("Event Poster", 2)
+            for asset in posters:
+                add_docx_asset(asset, 5.8)
+        if resources:
+            document.add_heading("Resource Persons", 2)
+            for asset in resources:
+                add_docx_asset(asset, 2.8)
+        if gallery:
+            document.add_heading("Photo Gallery", 2)
+            for index, asset in enumerate(gallery):
+                add_docx_asset(asset, 5.6 if index % 2 == 0 else 4.8)
 
     document.save(output_path)
 
