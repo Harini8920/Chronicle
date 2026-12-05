@@ -1,264 +1,1448 @@
-import os, shutil, uuid
+
+import os
+import io
+import shutil
+import uuid
+
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Optional
-from fastapi import FastAPI, Depends, HTTPException, UploadFile, File, Form
+from xml.sax.saxutils import escape
+
+from fastapi import (
+    FastAPI,
+    Depends,
+    HTTPException,
+    UploadFile,
+    File,
+    Form,
+)
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.security import OAuth2PasswordBearer
-from jose import jwt, JWTError
+from fastapi.staticfiles import StaticFiles
+
+from jose import jwt
 from passlib.context import CryptContext
-from pydantic import BaseModel, EmailStr
-from sqlalchemy import create_engine, Column, Integer, String, Text, DateTime, Boolean
+
+from sqlalchemy import (
+    create_engine,
+    Column,
+    Integer,
+    String,
+    Text,
+    DateTime,
+    Boolean,
+)
 from sqlalchemy.orm import declarative_base, sessionmaker, Session
+
+from pypdf import PdfReader, PdfWriter
+
+from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4
+from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+from reportlab.lib.units import inch
+from reportlab.lib.utils import ImageReader
+from reportlab.platypus import (
+    SimpleDocTemplate,
+    Paragraph,
+    Spacer,
+    Image as ReportImage,
+    Table,
+    TableStyle,
+    PageBreak,
+)
+
 from reportlab.pdfgen import canvas
 from docx import Document
-from fastapi.staticfiles import StaticFiles
+
+
+# ============================================================
+# CONFIGURATION
+# ============================================================
 
 SECRET = os.getenv("JWT_SECRET", "dev-only-change-me")
 ALGORITHM = "HS256"
-DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///./data/chronicle.db")
+
+DATABASE_URL = os.getenv(
+    "DATABASE_URL",
+    "sqlite:///./data/chronicle.db"
+)
+
 UPLOAD_DIR = Path(os.getenv("UPLOAD_DIR", "./uploads"))
 UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+
 if DATABASE_URL.startswith("sqlite"):
     Path("./data").mkdir(exist_ok=True)
-engine = create_engine(DATABASE_URL, connect_args={"check_same_thread": False} if DATABASE_URL.startswith("sqlite") else {})
-SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False)
+
+engine = create_engine(
+    DATABASE_URL,
+    connect_args=(
+        {"check_same_thread": False}
+        if DATABASE_URL.startswith("sqlite")
+        else {}
+    ),
+)
+
+SessionLocal = sessionmaker(
+    bind=engine,
+    autoflush=False,
+    autocommit=False,
+)
+
 Base = declarative_base()
-pwd = CryptContext(schemes=["bcrypt"], deprecated="auto")
+
+pwd = CryptContext(
+    schemes=["bcrypt"],
+    deprecated="auto",
+)
+
 oauth = OAuth2PasswordBearer(tokenUrl="/api/login")
 
+
+# ============================================================
+# DATABASE MODELS
+# ============================================================
+
 class User(Base):
-    __tablename__="users"
-    id=Column(Integer, primary_key=True)
-    name=Column(String(120), nullable=False)
-    email=Column(String(200), unique=True, nullable=False)
-    password=Column(String(255), nullable=False)
-    role=Column(String(20), default="viewer")
-    active=Column(Boolean, default=True)
+    __tablename__ = "users"
+
+    id = Column(Integer, primary_key=True)
+    name = Column(String(120), nullable=False)
+    email = Column(String(200), unique=True, nullable=False)
+    password = Column(String(255), nullable=False)
+    role = Column(String(20), default="viewer")
+    active = Column(Boolean, default=True)
+
 
 class Event(Base):
-    __tablename__="events"
-    id=Column(Integer, primary_key=True)
-    title=Column(String(250), nullable=False)
-    event_date=Column(String(40), default="")
-    start_time=Column(String(80), default="")
-    venue=Column(String(200), default="")
-    description=Column(Text, default="")
-    objective=Column(Text, default="")
-    activities=Column(Text, default="")
-    outcomes=Column(Text, default="")
-    participants=Column(String(80), default="")
-    resource_persons=Column(Text, default="")
-    highlights=Column(Text, default="")
-    status=Column(String(30), default="draft")
-    created_by=Column(Integer, nullable=False)
-    deleted=Column(Boolean, default=False)
-    created_at=Column(DateTime, default=datetime.utcnow)
-    updated_at=Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    __tablename__ = "events"
+
+    id = Column(Integer, primary_key=True)
+    title = Column(String(250), nullable=False)
+    event_date = Column(String(40), default="")
+    start_time = Column(String(80), default="")
+    venue = Column(String(200), default="")
+    description = Column(Text, default="")
+    objective = Column(Text, default="")
+    activities = Column(Text, default="")
+    outcomes = Column(Text, default="")
+    participants = Column(String(80), default="")
+    resource_persons = Column(Text, default="")
+    highlights = Column(Text, default="")
+    status = Column(String(30), default="draft")
+    created_by = Column(Integer, nullable=False)
+    deleted = Column(Boolean, default=False)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(
+        DateTime,
+        default=datetime.utcnow,
+        onupdate=datetime.utcnow,
+    )
+
 
 class Profile(Base):
-    __tablename__="profile"
-    id=Column(Integer, primary_key=True)
-    key=Column(String(100), unique=True, nullable=False)
-    value=Column(Text, default="")
+    __tablename__ = "profile"
+
+    id = Column(Integer, primary_key=True)
+    key = Column(String(100), unique=True, nullable=False)
+    value = Column(Text, default="")
+
 
 class Asset(Base):
-    __tablename__="assets"
-    id=Column(Integer, primary_key=True)
-    filename=Column(String(255), nullable=False)
-    stored_name=Column(String(255), nullable=False)
-    kind=Column(String(40), default="event")
-    event_id=Column(Integer, nullable=True)
+    __tablename__ = "assets"
+
+    id = Column(Integer, primary_key=True)
+    filename = Column(String(255), nullable=False)
+    stored_name = Column(String(255), nullable=False)
+    kind = Column(String(40), default="event")
+    event_id = Column(Integer, nullable=True)
+
 
 Base.metadata.create_all(engine)
-app=FastAPI(title="CHRONICLE API", version="1.0.0")
-app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_credentials=True, allow_methods=["*"], allow_headers=["*"])
+
+
+# ============================================================
+# APPLICATION
+# ============================================================
+
+app = FastAPI(
+    title="CHRONICLE API",
+    version="1.1.0",
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+# ============================================================
+# DATABASE AND AUTHENTICATION
+# ============================================================
 
 def db():
-    s=SessionLocal()
-    try: yield s
-    finally: s.close()
+    session = SessionLocal()
+
+    try:
+        yield session
+    finally:
+        session.close()
+
 
 def token_for(user):
-    return jwt.encode({"sub":str(user.id),"exp":datetime.utcnow()+timedelta(hours=12)}, SECRET, algorithm=ALGORITHM)
+    return jwt.encode(
+        {
+            "sub": str(user.id),
+            "exp": datetime.utcnow() + timedelta(hours=12),
+        },
+        SECRET,
+        algorithm=ALGORITHM,
+    )
 
-def current_user(token=Depends(oauth), s:Session=Depends(db)):
-    try: uid=int(jwt.decode(token, SECRET, algorithms=[ALGORITHM])["sub"])
-    except Exception: raise HTTPException(401,"Invalid or expired session")
-    u=s.get(User,uid)
-    if not u or not u.active: raise HTTPException(401,"Account unavailable")
-    return u
+
+def current_user(
+    token=Depends(oauth),
+    s: Session = Depends(db),
+):
+    try:
+        from jose import JWTError
+
+        payload = jwt.decode(
+            token,
+            SECRET,
+            algorithms=[ALGORITHM],
+        )
+
+        uid = int(payload["sub"])
+
+    except Exception:
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid or expired session",
+        )
+
+    user = s.get(User, uid)
+
+    if not user or not user.active:
+        raise HTTPException(
+            status_code=401,
+            detail="Account unavailable",
+        )
+
+    return user
+
 
 def require(*roles):
-    def check(u=Depends(current_user)):
-        if u.role not in roles: raise HTTPException(403,"You do not have permission for this action")
-        return u
+    def check(user=Depends(current_user)):
+        if user.role not in roles:
+            raise HTTPException(
+                status_code=403,
+                detail="You do not have permission for this action",
+            )
+
+        return user
+
     return check
 
-def user_json(u): return {"id":u.id,"name":u.name,"email":u.email,"role":u.role}
-def event_json(e): return {k:getattr(e,k) for k in ["id","title","event_date","start_time","venue","description","objective","activities","outcomes","participants","resource_persons","highlights","status","created_by","deleted","created_at","updated_at"]}
+
+def user_json(user):
+    return {
+        "id": user.id,
+        "name": user.name,
+        "email": user.email,
+        "role": user.role,
+    }
+
+
+def event_json(event):
+    return {
+        key: getattr(event, key)
+        for key in [
+            "id",
+            "title",
+            "event_date",
+            "start_time",
+            "venue",
+            "description",
+            "objective",
+            "activities",
+            "outcomes",
+            "participants",
+            "resource_persons",
+            "highlights",
+            "status",
+            "created_by",
+            "deleted",
+            "created_at",
+            "updated_at",
+        ]
+    }
+
+
+# ============================================================
+# INITIAL ADMIN
+# ============================================================
 
 @app.on_event("startup")
 def seed_admin():
-    s=SessionLocal()
-    email=os.getenv("ADMIN_EMAIL","admin@chronicle.local")
-    if not s.query(User).filter_by(email=email).first():
-        s.add(User(name="Chronicle Admin",email=email,password=pwd.hash(os.getenv("ADMIN_PASSWORD","ChangeMe123!")),role="admin"))
-        s.commit()
-    s.close()
+    session = SessionLocal()
+
+    try:
+        email = os.getenv(
+            "ADMIN_EMAIL",
+            "admin@chronicle.local",
+        ).lower()
+
+        existing = (
+            session.query(User)
+            .filter_by(email=email)
+            .first()
+        )
+
+        if not existing:
+            admin = User(
+                name="Chronicle Admin",
+                email=email,
+                password=pwd.hash(
+                    os.getenv(
+                        "ADMIN_PASSWORD",
+                        "ChangeMe123!",
+                    )
+                ),
+                role="admin",
+            )
+
+            session.add(admin)
+            session.commit()
+
+    finally:
+        session.close()
+
+
+# ============================================================
+# HEALTH
+# ============================================================
 
 @app.get("/api/health")
-def health(): return {"ok":True,"app":"CHRONICLE"}
+def health():
+    return {
+        "ok": True,
+        "app": "CHRONICLE",
+    }
+
+
+# ============================================================
+# LOGIN
+# ============================================================
 
 @app.post("/api/login")
-def login(payload:dict,s:Session=Depends(db)):
-    u=s.query(User).filter_by(email=payload.get("email","").lower(),active=True).first()
-    if not u or not pwd.verify(payload.get("password",""),u.password): raise HTTPException(401,"Email or password is incorrect")
-    return {"access_token":token_for(u),"user":user_json(u)}
+def login(
+    payload: dict,
+    s: Session = Depends(db),
+):
+    email = payload.get("email", "").lower()
+    password = payload.get("password", "")
+
+    user = (
+        s.query(User)
+        .filter_by(email=email, active=True)
+        .first()
+    )
+
+    if not user or not pwd.verify(password, user.password):
+        raise HTTPException(
+            status_code=401,
+            detail="Email or password is incorrect",
+        )
+
+    return {
+        "access_token": token_for(user),
+        "user": user_json(user),
+    }
+
 
 @app.get("/api/me")
-def me(u=Depends(current_user)): return user_json(u)
+def me(user=Depends(current_user)):
+    return user_json(user)
+
+
+# ============================================================
+# USER MANAGEMENT
+# ============================================================
 
 @app.get("/api/users")
-def users(s:Session=Depends(db),u=Depends(require("admin"))):
-    return [user_json(x) for x in s.query(User).order_by(User.name).all()]
+def users(
+    s: Session = Depends(db),
+    u=Depends(require("admin")),
+):
+    return [
+        user_json(user)
+        for user in s.query(User).order_by(User.name).all()
+    ]
+
 
 @app.post("/api/users")
-def create_user(p:dict,s:Session=Depends(db),u=Depends(require("admin"))):
-    email=p.get("email","").lower()
-    if s.query(User).filter_by(email=email).first(): raise HTTPException(409,"Email already exists")
-    if p.get("role") not in ["editor","viewer","admin"]: raise HTTPException(400,"Invalid role")
-    x=User(name=p["name"],email=email,password=pwd.hash(p["password"]),role=p["role"])
-    s.add(x); s.commit(); s.refresh(x); return user_json(x)
+def create_user(
+    p: dict,
+    s: Session = Depends(db),
+    u=Depends(require("admin")),
+):
+    email = p.get("email", "").lower()
+
+    if s.query(User).filter_by(email=email).first():
+        raise HTTPException(
+            status_code=409,
+            detail="Email already exists",
+        )
+
+    if p.get("role") not in ["editor", "viewer", "admin"]:
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid role",
+        )
+
+    if not p.get("name") or not p.get("password"):
+        raise HTTPException(
+            status_code=400,
+            detail="Name and password are required",
+        )
+
+    user = User(
+        name=p["name"],
+        email=email,
+        password=pwd.hash(p["password"]),
+        role=p["role"],
+    )
+
+    s.add(user)
+    s.commit()
+    s.refresh(user)
+
+    return user_json(user)
+
+
+# ============================================================
+# EVENT MANAGEMENT
+# ============================================================
 
 @app.get("/api/events")
-def events(include_deleted:bool=False,s:Session=Depends(db),u=Depends(current_user)):
-    q=s.query(Event)
-    if not include_deleted: q=q.filter_by(deleted=False)
-    if u.role=="viewer": q=q.filter_by(status="approved",deleted=False)
-    return [event_json(x) for x in q.order_by(Event.event_date.desc(),Event.id.desc()).all()]
+def events(
+    include_deleted: bool = False,
+    s: Session = Depends(db),
+    u=Depends(current_user),
+):
+    query = s.query(Event)
+
+    if not include_deleted:
+        query = query.filter_by(deleted=False)
+
+    if u.role == "viewer":
+        query = query.filter_by(
+            status="approved",
+            deleted=False,
+        )
+
+    return [
+        event_json(event)
+        for event in query.order_by(
+            Event.event_date.desc(),
+            Event.id.desc(),
+        ).all()
+    ]
+
 
 @app.post("/api/events")
-def create_event(p:dict,s:Session=Depends(db),u=Depends(require("admin","editor"))):
-    x=Event(**{k:p.get(k,"") for k in ["title","event_date","start_time","venue","description","objective","activities","outcomes","participants","resource_persons","highlights"]},created_by=u.id)
-    s.add(x); s.commit(); s.refresh(x); return event_json(x)
+def create_event(
+    p: dict,
+    s: Session = Depends(db),
+    u=Depends(require("admin", "editor")),
+):
+    fields = [
+        "title",
+        "event_date",
+        "start_time",
+        "venue",
+        "description",
+        "objective",
+        "activities",
+        "outcomes",
+        "participants",
+        "resource_persons",
+        "highlights",
+    ]
+
+    if not p.get("title"):
+        raise HTTPException(
+            status_code=400,
+            detail="Event title is required",
+        )
+
+    event = Event(
+        **{key: p.get(key, "") for key in fields},
+        created_by=u.id,
+    )
+
+    s.add(event)
+    s.commit()
+    s.refresh(event)
+
+    return event_json(event)
+
 
 @app.put("/api/events/{eid}")
-def update_event(eid:int,p:dict,s:Session=Depends(db),u=Depends(require("admin","editor"))):
-    x=s.get(Event,eid)
-    if not x or x.deleted: raise HTTPException(404,"Event not found")
-    if u.role!="admin" and x.created_by!=u.id: raise HTTPException(403,"Editors can edit their own events")
-    if x.status=="approved" and u.role!="admin": raise HTTPException(403,"Approved events require admin changes")
-    for k in ["title","event_date","start_time","venue","description","objective","activities","outcomes","participants","resource_persons","highlights"]:
-        if k in p: setattr(x,k,p[k])
-    x.status="draft"; s.commit(); s.refresh(x); return event_json(x)
+def update_event(
+    eid: int,
+    p: dict,
+    s: Session = Depends(db),
+    u=Depends(require("admin", "editor")),
+):
+    event = s.get(Event, eid)
+
+    if not event or event.deleted:
+        raise HTTPException(
+            status_code=404,
+            detail="Event not found",
+        )
+
+    if u.role != "admin" and event.created_by != u.id:
+        raise HTTPException(
+            status_code=403,
+            detail="Editors can edit their own events",
+        )
+
+    if event.status == "approved" and u.role != "admin":
+        raise HTTPException(
+            status_code=403,
+            detail="Approved events require admin changes",
+        )
+
+    fields = [
+        "title",
+        "event_date",
+        "start_time",
+        "venue",
+        "description",
+        "objective",
+        "activities",
+        "outcomes",
+        "participants",
+        "resource_persons",
+        "highlights",
+    ]
+
+    for key in fields:
+        if key in p:
+            setattr(event, key, p[key])
+
+    event.status = "draft"
+
+    s.commit()
+    s.refresh(event)
+
+    return event_json(event)
+
 
 @app.post("/api/events/{eid}/submit")
-def submit(eid:int,s:Session=Depends(db),u=Depends(require("admin","editor"))):
-    x=s.get(Event,eid)
-    if not x or x.deleted: raise HTTPException(404,"Event not found")
-    if u.role!="admin" and x.created_by!=u.id: raise HTTPException(403,"Not your event")
-    x.status="pending"; s.commit(); return event_json(x)
+def submit_event(
+    eid: int,
+    s: Session = Depends(db),
+    u=Depends(require("admin", "editor")),
+):
+    event = s.get(Event, eid)
+
+    if not event or event.deleted:
+        raise HTTPException(
+            status_code=404,
+            detail="Event not found",
+        )
+
+    if u.role != "admin" and event.created_by != u.id:
+        raise HTTPException(
+            status_code=403,
+            detail="Not your event",
+        )
+
+    event.status = "pending"
+
+    s.commit()
+
+    return event_json(event)
+
 
 @app.post("/api/events/{eid}/approve")
-def approve(eid:int,decision:dict,s:Session=Depends(db),u=Depends(require("admin"))):
-    x=s.get(Event,eid)
-    if not x or x.deleted: raise HTTPException(404,"Event not found")
-    x.status="approved" if decision.get("approved") else "rejected"
-    s.commit(); return event_json(x)
+def approve_event(
+    eid: int,
+    decision: dict,
+    s: Session = Depends(db),
+    u=Depends(require("admin")),
+):
+    event = s.get(Event, eid)
+
+    if not event or event.deleted:
+        raise HTTPException(
+            status_code=404,
+            detail="Event not found",
+        )
+
+    event.status = (
+        "approved"
+        if decision.get("approved")
+        else "rejected"
+    )
+
+    s.commit()
+
+    return event_json(event)
+
 
 @app.delete("/api/events/{eid}")
-def delete_event(eid:int,s:Session=Depends(db),u=Depends(require("admin"))):
-    x=s.get(Event,eid)
-    if not x: raise HTTPException(404,"Event not found")
-    x.deleted=True; s.commit(); return {"ok":True,"message":"Moved to Recently Deleted"}
+def delete_event(
+    eid: int,
+    s: Session = Depends(db),
+    u=Depends(require("admin")),
+):
+    event = s.get(Event, eid)
+
+    if not event:
+        raise HTTPException(
+            status_code=404,
+            detail="Event not found",
+        )
+
+    event.deleted = True
+
+    s.commit()
+
+    return {
+        "ok": True,
+        "message": "Moved to Recently Deleted",
+    }
+
 
 @app.post("/api/events/{eid}/restore")
-def restore_event(eid:int,s:Session=Depends(db),u=Depends(require("admin"))):
-    x=s.get(Event,eid)
-    if not x: raise HTTPException(404,"Event not found")
-    x.deleted=False; s.commit(); return event_json(x)
+def restore_event(
+    eid: int,
+    s: Session = Depends(db),
+    u=Depends(require("admin")),
+):
+    event = s.get(Event, eid)
+
+    if not event:
+        raise HTTPException(
+            status_code=404,
+            detail="Event not found",
+        )
+
+    event.deleted = False
+
+    s.commit()
+
+    return event_json(event)
+
+
+# ============================================================
+# CLUB PROFILE
+# ============================================================
 
 @app.get("/api/profile")
-def get_profile(s:Session=Depends(db),u=Depends(current_user)):
-    return {x.key:x.value for x in s.query(Profile).all()}
+def get_profile(
+    s: Session = Depends(db),
+    u=Depends(current_user),
+):
+    return {
+        item.key: item.value
+        for item in s.query(Profile).all()
+    }
+
 
 @app.put("/api/profile")
-def put_profile(p:dict,s:Session=Depends(db),u=Depends(require("admin"))):
-    for key,value in p.items():
-        row=s.query(Profile).filter_by(key=key).first()
-        if not row: row=Profile(key=key); s.add(row)
-        row.value=str(value)
-    s.commit(); return {"ok":True}
+def put_profile(
+    p: dict,
+    s: Session = Depends(db),
+    u=Depends(require("admin")),
+):
+    for key, value in p.items():
+        row = (
+            s.query(Profile)
+            .filter_by(key=key)
+            .first()
+        )
+
+        if not row:
+            row = Profile(key=key)
+            s.add(row)
+
+        row.value = str(value)
+
+    s.commit()
+
+    return {"ok": True}
+
+
+# ============================================================
+# FILE UPLOADS
+# ============================================================
 
 @app.post("/api/upload")
-async def upload(file:UploadFile=File(...),kind:str=Form("event"),event_id:Optional[int]=Form(None),s:Session=Depends(db),u=Depends(require("admin","editor"))):
-    ext=Path(file.filename).suffix.lower()
-    if ext not in [".pdf",".png",".jpg",".jpeg",".webp",".docx"]: raise HTTPException(400,"Unsupported file type")
-    stored=f"{uuid.uuid4().hex}{ext}"
-    with (UPLOAD_DIR/stored).open("wb") as out: shutil.copyfileobj(file.file,out)
-    a=Asset(filename=file.filename,stored_name=stored,kind=kind,event_id=event_id); s.add(a); s.commit()
-    return {"id":a.id,"filename":a.filename,"url":f"/api/assets/{a.id}"}
+async def upload(
+    file: UploadFile = File(...),
+    kind: str = Form("event"),
+    event_id: Optional[int] = Form(None),
+    s: Session = Depends(db),
+    u=Depends(require("admin", "editor")),
+):
+    extension = Path(file.filename or "").suffix.lower()
+
+    allowed = [
+        ".pdf",
+        ".png",
+        ".jpg",
+        ".jpeg",
+        ".webp",
+        ".docx",
+    ]
+
+    if extension not in allowed:
+        raise HTTPException(
+            status_code=400,
+            detail="Unsupported file type",
+        )
+
+    if event_id is not None:
+        event = s.get(Event, event_id)
+
+        if not event or event.deleted:
+            raise HTTPException(
+                status_code=404,
+                detail="Event not found",
+            )
+
+        if u.role != "admin" and event.created_by != u.id:
+            raise HTTPException(
+                status_code=403,
+                detail="You cannot upload to this event",
+            )
+
+    stored_name = f"{uuid.uuid4().hex}{extension}"
+    destination = UPLOAD_DIR / stored_name
+
+    try:
+        with destination.open("wb") as output:
+            shutil.copyfileobj(file.file, output)
+    finally:
+        await file.close()
+
+    asset = Asset(
+        filename=file.filename or stored_name,
+        stored_name=stored_name,
+        kind=kind,
+        event_id=event_id,
+    )
+
+    s.add(asset)
+    s.commit()
+    s.refresh(asset)
+
+    return {
+        "id": asset.id,
+        "filename": asset.filename,
+        "url": f"/api/assets/{asset.id}",
+    }
+
 
 @app.get("/api/assets/{aid}")
-def asset(aid:int,s:Session=Depends(db),u=Depends(current_user)):
-    a=s.get(Asset,aid)
-    if not a: raise HTTPException(404,"File not found")
-    return FileResponse(UPLOAD_DIR/a.stored_name,filename=a.filename)
+def asset(
+    aid: int,
+    s: Session = Depends(db),
+    u=Depends(current_user),
+):
+    item = s.get(Asset, aid)
+
+    if not item:
+        raise HTTPException(
+            status_code=404,
+            detail="File not found",
+        )
+
+    path = UPLOAD_DIR / item.stored_name
+
+    if not path.is_file():
+        raise HTTPException(
+            status_code=404,
+            detail="Stored file is missing",
+        )
+
+    if item.event_id is not None:
+        event = s.get(Event, item.event_id)
+
+        if not event or event.deleted:
+            raise HTTPException(
+                status_code=404,
+                detail="Event not found",
+            )
+
+        if u.role == "viewer" and event.status != "approved":
+            raise HTTPException(
+                status_code=403,
+                detail="This event is not approved",
+            )
+
+        if (
+            u.role == "editor"
+            and event.created_by != u.id
+            and event.status != "approved"
+        ):
+            raise HTTPException(
+                status_code=403,
+                detail="You cannot access this file",
+            )
+
+    return FileResponse(
+        path,
+        filename=item.filename,
+    )
+
+
+# ============================================================
+# ORIGINAL MASTER PDF
+# ============================================================
 
 @app.post("/api/master-pdf")
-async def master_pdf(file:UploadFile=File(...),s:Session=Depends(db),u=Depends(require("admin"))):
-    if not file.filename.lower().endswith(".pdf"): raise HTTPException(400,"Upload a PDF")
-    stored="master-source.pdf"
-    with (UPLOAD_DIR/stored).open("wb") as out: shutil.copyfileobj(file.file,out)
-    row=s.query(Profile).filter_by(key="master_pdf").first()
-    if not row: row=Profile(key="master_pdf"); s.add(row)
-    row.value=stored; s.commit()
-    return {"ok":True,"filename":file.filename,"message":"Original master PDF stored separately and left untouched."}
+async def master_pdf(
+    file: UploadFile = File(...),
+    s: Session = Depends(db),
+    u=Depends(require("admin")),
+):
+    if not (file.filename or "").lower().endswith(".pdf"):
+        raise HTTPException(
+            status_code=400,
+            detail="Upload a PDF",
+        )
+
+    stored_name = "master-source.pdf"
+    destination = UPLOAD_DIR / stored_name
+
+    content = await file.read()
+
+    try:
+        reader = PdfReader(io.BytesIO(content))
+
+        if len(reader.pages) < 2:
+            raise ValueError("PDF has too few pages")
+
+    except Exception:
+        raise HTTPException(
+            status_code=400,
+            detail="The uploaded PDF is invalid or unreadable",
+        )
+
+    destination.write_bytes(content)
+
+    row = (
+        s.query(Profile)
+        .filter_by(key="master_pdf")
+        .first()
+    )
+
+    if not row:
+        row = Profile(key="master_pdf")
+        s.add(row)
+
+    row.value = stored_name
+    s.commit()
+
+    return {
+        "ok": True,
+        "filename": file.filename,
+        "pages": len(reader.pages),
+        "message": "Original master PDF stored successfully.",
+    }
+
+
+# ============================================================
+# PDF GENERATION HELPERS
+# ============================================================
+
+def add_page_number(pdf_canvas, document):
+    pdf_canvas.saveState()
+
+    pdf_canvas.setFont("Helvetica", 8)
+    pdf_canvas.setFillColor(colors.grey)
+
+    pdf_canvas.drawCentredString(
+        A4[0] / 2,
+        25,
+        str(document.page),
+    )
+
+    pdf_canvas.restoreState()
+
+
+def make_event_pdf(event, assets, session):
+    buffer = io.BytesIO()
+
+    styles = getSampleStyleSheet()
+
+    title_style = ParagraphStyle(
+        "ChronicleTitle",
+        parent=styles["Title"],
+        fontSize=21,
+        leading=27,
+        alignment=1,
+        spaceAfter=22,
+    )
+
+    heading_style = ParagraphStyle(
+        "ChronicleHeading",
+        parent=styles["Heading2"],
+        fontSize=13,
+        leading=17,
+        textColor=colors.HexColor("#34495E"),
+        spaceBefore=12,
+        spaceAfter=6,
+    )
+
+    body_style = ParagraphStyle(
+        "ChronicleBody",
+        parent=styles["BodyText"],
+        fontSize=10,
+        leading=15,
+        spaceAfter=9,
+    )
+
+    document = SimpleDocTemplate(
+        buffer,
+        pagesize=A4,
+        rightMargin=50,
+        leftMargin=50,
+        topMargin=55,
+        bottomMargin=48,
+        title=event.title,
+        author="CHRONICLE — AR/VR Club",
+    )
+
+    story = []
+
+    story.append(
+        Paragraph(
+            escape(event.title or "Untitled Event"),
+            title_style,
+        )
+    )
+
+    fields = [
+        ("Date", event.event_date),
+        ("Time", event.start_time),
+        ("Venue", event.venue),
+        ("Participants", event.participants),
+        ("Resource Persons", event.resource_persons),
+        ("Overview", event.description),
+        ("Objective", event.objective),
+        ("Activities", event.activities),
+        ("Outcomes", event.outcomes),
+        ("Highlights", event.highlights),
+    ]
+
+    for label, value in fields:
+        if value:
+            story.append(
+                Paragraph(
+                    escape(label),
+                    heading_style,
+                )
+            )
+
+            safe_value = escape(str(value)).replace(
+                "\n",
+                "<br/>",
+            )
+
+            story.append(
+                Paragraph(
+                    safe_value,
+                    body_style,
+                )
+            )
+
+    for item in assets:
+        if item.event_id != event.id:
+            continue
+
+        image_path = UPLOAD_DIR / item.stored_name
+
+        if (
+            not image_path.is_file()
+            or image_path.suffix.lower()
+            not in [".png", ".jpg", ".jpeg", ".webp"]
+        ):
+            continue
+
+        try:
+            image_reader = ImageReader(str(image_path))
+            image_width, image_height = image_reader.getSize()
+
+            max_width = 6.0 * inch
+            max_height = 3.8 * inch
+
+            scale = min(
+                max_width / image_width,
+                max_height / image_height,
+            )
+
+            story.append(Spacer(1, 10))
+
+            story.append(
+                ReportImage(
+                    str(image_path),
+                    width=image_width * scale,
+                    height=image_height * scale,
+                )
+            )
+
+            story.append(Spacer(1, 10))
+
+        except Exception:
+            continue
+
+    document.build(
+        story,
+        onFirstPage=add_page_number,
+        onLaterPages=add_page_number,
+    )
+
+    buffer.seek(0)
+
+    return buffer
+
+
+def make_index_pdf(rows, index_pages_guess):
+    buffer = io.BytesIO()
+
+    styles = getSampleStyleSheet()
+
+    title_style = ParagraphStyle(
+        "IndexTitle",
+        parent=styles["Title"],
+        fontSize=22,
+        leading=27,
+        alignment=1,
+        spaceAfter=6,
+    )
+
+    subtitle_style = ParagraphStyle(
+        "IndexSubtitle",
+        parent=styles["Normal"],
+        fontSize=10,
+        alignment=1,
+        spaceAfter=24,
+    )
+
+    event_style = ParagraphStyle(
+        "IndexEvent",
+        parent=styles["BodyText"],
+        fontSize=8.5,
+        leading=12,
+    )
+
+    document = SimpleDocTemplate(
+        buffer,
+        pagesize=A4,
+        rightMargin=45,
+        leftMargin=45,
+        topMargin=45,
+        bottomMargin=45,
+        title="CHRONICLE Contents",
+    )
+
+    story = [
+        Paragraph("CHRONICLE", title_style),
+        Paragraph(
+            "AR/VR CLUB — EVENT REPORT",
+            subtitle_style,
+        ),
+        Paragraph("CONTENTS", styles["Heading2"]),
+        Spacer(1, 12),
+    ]
+
+    table_data = [
+        ["S.No.", "Event", "Page Range"]
+    ]
+
+    for number, item in enumerate(rows, 1):
+        page_range = (
+            str(item["start"])
+            if item["start"] == item["end"]
+            else f'{item["start"]}–{item["end"]}'
+        )
+
+        table_data.append([
+            str(number),
+            Paragraph(
+                escape(item["title"]),
+                event_style,
+            ),
+            page_range,
+        ])
+
+    table = Table(
+        table_data,
+        colWidths=[0.55 * inch, 4.65 * inch, 1.05 * inch],
+        repeatRows=1,
+    )
+
+    table.setStyle(
+        TableStyle([
+            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#34495E")),
+            ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+            ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+            ("FONTSIZE", (0, 0), (-1, 0), 9),
+            ("FONTSIZE", (0, 1), (-1, -1), 8.5),
+            ("GRID", (0, 0), (-1, -1), 0.4, colors.lightgrey),
+            ("VALIGN", (0, 0), (-1, -1), "TOP"),
+            ("LEFTPADDING", (0, 0), (-1, -1), 7),
+            ("RIGHTPADDING", (0, 0), (-1, -1), 7),
+            ("TOPPADDING", (0, 0), (-1, -1), 8),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 8),
+            ("ALIGN", (0, 0), (0, -1), "CENTER"),
+            ("ALIGN", (2, 0), (2, -1), "CENTER"),
+        ])
+    )
+
+    story.append(table)
+
+    document.build(
+        story,
+        onFirstPage=add_page_number,
+        onLaterPages=add_page_number,
+    )
+
+    buffer.seek(0)
+
+    return buffer
+
+
+# ============================================================
+# REPORT EXPORT
+# ============================================================
 
 @app.get("/api/export/{kind}")
-def export(kind:str,s:Session=Depends(db),u=Depends(require("admin"))):
-    if kind not in ["pdf","docx"]: raise HTTPException(400,"Choose pdf or docx")
-    events=s.query(Event).filter_by(deleted=False,status="approved").order_by(Event.event_date.desc(),Event.id.desc()).all()
-    out=UPLOAD_DIR/f"chronicle-report.{kind}"
-    profile={x.key:x.value for x in s.query(Profile).all()}
-    if kind=="pdf":
-        c=canvas.Canvas(str(out),pagesize=A4); w,h=A4
-        c.setFont("Helvetica-Bold",24); c.drawString(55,h-75,"CHRONICLE")
-        c.setFont("Helvetica",11); c.drawString(55,h-98,"AR/VR CLUB — EVENT REPORT")
-        c.setFont("Helvetica-Bold",16); c.drawString(55,h-145,"Contents")
-        y=h-180
-        for i,e in enumerate(events,1):
-            c.setFont("Helvetica",10); c.drawString(55,y,f"{i}. {e.title}  |  {e.event_date}")
-            y-=20
-            if y<70: c.showPage(); y=h-70
-        for e in events:
-            c.showPage(); y=h-65
-            c.setFont("Helvetica-Bold",20); c.drawString(55,y,e.title[:65]); y-=35
-            c.setFont("Helvetica",10)
-            for label,value in [("Date",e.event_date),("Time",e.start_time),("Venue",e.venue),("Participants",e.participants),("Resource persons",e.resource_persons),("Overview",e.description),("Objective",e.objective),("Activities",e.activities),("Outcomes",e.outcomes),("Highlights",e.highlights)]:
-                if value:
-                    c.setFont("Helvetica-Bold",10); c.drawString(55,y,label); y-=14
-                    c.setFont("Helvetica",9)
-                    for line in str(value).splitlines():
-                        c.drawString(65,y,line[:105]); y-=12
-                        if y<55: c.showPage(); y=h-60
-                    y-=8
-        c.save()
-    else:
-        d=Document(); d.add_heading("CHRONICLE",0); d.add_paragraph("AR/VR CLUB — EVENT REPORT")
-        d.add_heading("Contents",1)
-        for i,e in enumerate(events,1): d.add_paragraph(f"{i}. {e.title} — {e.event_date}")
-        for e in events:
-            d.add_page_break(); d.add_heading(e.title,0)
-            for label,value in [("Date",e.event_date),("Time",e.start_time),("Venue",e.venue),("Participants",e.participants),("Resource persons",e.resource_persons),("Overview",e.description),("Objective",e.objective),("Activities",e.activities),("Outcomes",e.outcomes),("Highlights",e.highlights)]:
-                if value: d.add_heading(label,2); d.add_paragraph(value)
-        d.save(out)
-    return FileResponse(out,filename=out.name)
+def export(
+    kind: str,
+    s: Session = Depends(db),
+    u=Depends(require("admin")),
+):
+    if kind not in ["pdf", "docx"]:
+        raise HTTPException(
+            status_code=400,
+            detail="Choose pdf or docx",
+        )
 
-# Serve the built frontend from the same Render web service.
-frontend = Path(os.getenv("FRONTEND_DIST", "../frontend/dist"))
+    events = (
+        s.query(Event)
+        .filter_by(
+            deleted=False,
+            status="approved",
+        )
+        .order_by(
+            Event.event_date.desc(),
+            Event.id.desc(),
+        )
+        .all()
+    )
+
+    output_path = UPLOAD_DIR / f"chronicle-report.{kind}"
+
+    if kind == "pdf":
+        master_row = (
+            s.query(Profile)
+            .filter_by(key="master_pdf")
+            .first()
+        )
+
+        if not master_row:
+            raise HTTPException(
+                status_code=400,
+                detail="Upload the original master PDF first.",
+            )
+
+        master_path = UPLOAD_DIR / master_row.value
+
+        if not master_path.is_file():
+            raise HTTPException(
+                status_code=400,
+                detail="The original master PDF file is missing.",
+            )
+
+        try:
+            master_reader = PdfReader(str(master_path))
+
+            if len(master_reader.pages) < 2:
+                raise ValueError("Master PDF has no historical pages")
+
+        except Exception:
+            raise HTTPException(
+                status_code=400,
+                detail="Could not read the original master PDF.",
+            )
+
+        # The original index is page 1.
+        # Historical events begin on page 2.
+        historical_events = [
+            ("Reality Rush 2.O", 2, 6),
+            ("Recreation of Human Memory using Virtual Reality", 7, 11),
+            ("Game Design & Development", 12, 16),
+            ("AI Youth Skills Job Readiness Program", 17, 21),
+            ("MywebAR", 22, 26),
+            ("DIGITwinTHON 2026", 27, 39),
+            ("WebARX", 40, 44),
+            ("StyleLens", 45, 49),
+        ]
+
+        assets = s.query(Asset).all()
+
+        generated_reports = []
+        new_event_rows = []
+        new_event_page_count = 0
+
+        # Generate each new approved event.
+        for event in events:
+            event_assets = [
+                asset
+                for asset in assets
+                if asset.event_id == event.id
+            ]
+
+            event_buffer = make_event_pdf(
+                event,
+                event_assets,
+                s,
+            )
+
+            event_reader = PdfReader(event_buffer)
+            page_count = len(event_reader.pages)
+
+            if page_count == 0:
+                continue
+
+            start = 0
+            end = page_count - 1
+
+            new_event_rows.append({
+                "title": event.title,
+                "start": start,
+                "end": end,
+            })
+
+            generated_reports.append(event_buffer)
+            new_event_page_count += page_count
+
+        # Calculate index page count.
+        # Repeat until the page ranges and index size stabilize.
+        index_page_count = 1
+
+        for _ in range(5):
+            rows = []
+            current_page = index_page_count + 1
+
+            for item in new_event_rows:
+                page_count = item["end"] - item["start"] + 1
+
+                rows.append({
+                    "title": item["title"],
+                    "start": current_page,
+                    "end": current_page + page_count - 1,
+                })
+
+                current_page += page_count
+
+            historical_shift = (
+                index_page_count
+                + new_event_page_count
+                - 1
+            )
+
+            for title, start, end in historical_events:
+                rows.append({
+                    "title": title,
+                    "start": start + historical_shift,
+                    "end": end + historical_shift,
+                })
+
+            index_buffer = make_index_pdf(
+                rows,
+                index_page_count,
+            )
+
+            actual_index_pages = len(
+                PdfReader(index_buffer).pages
+            )
+
+            if actual_index_pages == index_page_count:
+                break
+
+            index_page_count = actual_index_pages
+
+        # Rebuild the index using the final page count.
+        rows = []
+        current_page = index_page_count + 1
+
+        for item in new_event_rows:
+            page_count = item["end"] - item["start"] + 1
+
+            rows.append({
+                "title": item["title"],
+                "start": current_page,
+                "end": current_page + page_count - 1,
+            })
+
+            current_page += page_count
+
+        historical_shift = (
+            index_page_count
+            + new_event_page_count
+            - 1
+        )
+
+        for title, start, end in historical_events:
+            rows.append({
+                "title": title,
+                "start": start + historical_shift,
+                "end": end + historical_shift,
+            })
+
+        index_buffer = make_index_pdf(
+            rows,
+            index_page_count,
+        )
+
+        index_reader = PdfReader(index_buffer)
+
+        if len(index_reader.pages) != index_page_count:
+            raise HTTPException(
+                status_code=500,
+                detail="The contents page changed size unexpectedly. Try again.",
+            )
+
+        # Assemble the final PDF.
+        writer = PdfWriter()
+
+        for page in index_reader.pages:
+            writer.add_page(page)
+
+        for event_buffer in generated_reports:
+            event_buffer.seek(0)
+            event_reader = PdfReader(event_buffer)
+
+            for page in event_reader.pages:
+                writer.add_page(page)
+
+        # Preserve all original historical event pages.
+        # The original index is excluded.
+        for page in master_reader.pages[1:]:
+            writer.add_page(page)
+
+        with output_path.open("wb") as output_file:
+            writer.write(output_file)
+
+        return FileResponse(
+            output_path,
+            filename=output_path.name,
+            media_type="application/pdf",
+        )
+
+    # ========================================================
+    # DOCX EXPORT
+    # ========================================================
+
+    document = Document()
+
+    document.add_heading("CHRONICLE", 0)
+    document.add_paragraph("AR/VR CLUB — EVENT REPORT")
+
+    document.add_heading("Contents", 1)
+
+    for number, event in enumerate(events, 1):
+        document.add_paragraph(
+            f"{number}. {event.title} — {event.event_date}"
+        )
+
+    for event in events:
+        document.add_page_break()
+        document.add_heading(event.title, 0)
+
+        fields = [
+            ("Date", event.event_date),
+            ("Time", event.start_time),
+            ("Venue", event.venue),
+            ("Participants", event.participants),
+            ("Resource persons", event.resource_persons),
+            ("Overview", event.description),
+            ("Objective", event.objective),
+            ("Activities", event.activities),
+            ("Outcomes", event.outcomes),
+            ("Highlights", event.highlights),
+        ]
+
+        for label, value in fields:
+            if value:
+                document.add_heading(label, 2)
+                document.add_paragraph(str(value))
+
+        event_assets = (
+            s.query(Asset)
+            .filter_by(event_id=event.id)
+            .all()
+        )
+
+        for asset in event_assets:
+            image_path = UPLOAD_DIR / asset.stored_name
+
+            if (
+                image_path.is_file()
+                and image_path.suffix.lower()
+                in [".png", ".jpg", ".jpeg"]
+            ):
+                try:
+                    document.add_picture(
+                        str(image_path),
+                        width=inch * 5,
+                    )
+                except Exception:
+                    continue
+
+    document.save(output_path)
+
+    return FileResponse(
+        output_path,
+        filename=output_path.name,
+        media_type=(
+            "application/vnd.openxmlformats-officedocument."
+            "wordprocessingml.document"
+        ),
+    )
+
+
+# ============================================================
+# FRONTEND HOSTING
+# ============================================================
+
+frontend = Path(
+    os.getenv(
+        "FRONTEND_DIST",
+        "../frontend/dist",
+    )
+)
+
 if frontend.exists():
-    app.mount("/", StaticFiles(directory=str(frontend), html=True), name="frontend")
+    app.mount(
+        "/",
+        StaticFiles(
+            directory=str(frontend),
+            html=True,
+        ),
+        name="frontend",
+    )
