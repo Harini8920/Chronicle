@@ -53,6 +53,8 @@ function App() {
 
   const [masterFile, setMasterFile] = useState(null);
   const [uploadingMaster, setUploadingMaster] = useState(false);
+  const [eventFiles, setEventFiles] = useState({ poster: null, resource_person: [], gallery: [] });
+  const [existingAssets, setExistingAssets] = useState([]);
   const masterFileRef = useRef(null);
 
   const [login, setLogin] = useState({
@@ -172,6 +174,25 @@ function App() {
     setUsers([]);
   }
 
+  async function uploadEventFile(file, eventId, kind) {
+    const data = new FormData();
+    data.append("file", file);
+    data.append("event_id", String(eventId));
+    data.append("kind", kind);
+    data.append("caption", file.name.replace(/\.[^.]+$/, "").replace(/[_-]+/g, " "));
+
+    const response = await fetch(API + "/api/upload", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}` },
+      body: data
+    });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      throw new Error(result.detail || result.message || `Unable to upload ${file.name}`);
+    }
+    return result;
+  }
+
   async function saveEvent(event) {
     event.preventDefault();
 
@@ -184,17 +205,62 @@ function App() {
         }
       );
 
-      await api(`/events/${data.id}/submit`, {
-        method: "POST"
-      });
+      // Keep the newly-created record available for a retry if an attachment fails.
+      setEditing(data);
+      setForm(data);
+
+      if (eventFiles.poster) {
+        await uploadEventFile(eventFiles.poster, data.id, "poster");
+        setEventFiles(current => ({ ...current, poster: null }));
+      }
+      for (const file of eventFiles.resource_person) {
+        await uploadEventFile(file, data.id, "resource_person");
+        setEventFiles(current => ({ ...current, resource_person: current.resource_person.filter(item => item !== file) }));
+      }
+      for (const file of eventFiles.gallery) {
+        await uploadEventFile(file, data.id, "gallery");
+        setEventFiles(current => ({ ...current, gallery: current.gallery.filter(item => item !== file) }));
+      }
+
+      await api(`/events/${data.id}/submit`, { method: "POST" });
 
       setModal(false);
       setEditing(null);
       setForm(empty);
-
+      setEventFiles({ poster: null, resource_person: [], gallery: [] });
+      setExistingAssets([]);
       await refresh();
+      setNotice("Event and attachments saved and submitted for approval.");
+    } catch (error) {
+      setNotice(error.message);
+    }
+  }
 
-      setNotice("Event saved and submitted for approval.");
+  async function openEventEditor(eventToEdit = null) {
+    setNotice("");
+    setEventFiles({ poster: null, resource_person: [], gallery: [] });
+    setExistingAssets([]);
+    if (eventToEdit) {
+      setEditing(eventToEdit);
+      setForm({ ...empty, ...eventToEdit });
+      try {
+        setExistingAssets(await api(`/events/${eventToEdit.id}/assets`));
+      } catch (error) {
+        setNotice(error.message);
+      }
+    } else {
+      setEditing(null);
+      setForm(empty);
+    }
+    setModal(true);
+  }
+
+  async function removeEventAsset(asset) {
+    if (!window.confirm(`Remove attachment "${asset.filename}"?`)) return;
+    try {
+      await api(`/assets/${asset.id}`, { method: "DELETE" });
+      setExistingAssets(items => items.filter(item => item.id !== asset.id));
+      setNotice("Attachment removed.");
     } catch (error) {
       setNotice(error.message);
     }
@@ -549,9 +615,7 @@ function App() {
                   <button
                     className="primary"
                     onClick={() => {
-                      setEditing(null);
-                      setForm(empty);
-                      setModal(true);
+                      openEventEditor();
                     }}
                   >
                     <Plus size={17} />
@@ -597,9 +661,7 @@ function App() {
                 events={events.slice(0, 5)}
                 me={me}
                 edit={event => {
-                  setEditing(event);
-                  setForm(event);
-                  setModal(true);
+                  openEventEditor(event);
                 }}
                 act={act}
               />
@@ -621,9 +683,7 @@ function App() {
                   <button
                     className="primary"
                     onClick={() => {
-                      setEditing(null);
-                      setForm(empty);
-                      setModal(true);
+                      openEventEditor();
                     }}
                   >
                     <Plus size={17} />
@@ -651,9 +711,7 @@ function App() {
                 events={visible}
                 me={me}
                 edit={event => {
-                  setEditing(event);
-                  setForm(event);
-                  setModal(true);
+                  openEventEditor(event);
                 }}
                 act={act}
               />
@@ -952,6 +1010,39 @@ function App() {
                 />
               </label>
             ))}
+
+            <div className="attachment-section">
+              <div className="attachment-heading">
+                <h3>Report attachments</h3>
+                <p>Upload the event poster, resource-person photos, and event-gallery photos. Images will be placed in their matching report sections.</p>
+              </div>
+              <label className="wide-field">
+                Event poster (one image)
+                <input type="file" accept="image/png,image/jpeg,image/webp" onChange={event => setEventFiles(current => ({ ...current, poster: event.target.files?.[0] || null }))} />
+                {eventFiles.poster && <small>Selected: {eventFiles.poster.name}</small>}
+              </label>
+              <label className="wide-field">
+                Resource-person photos (multiple images)
+                <input type="file" accept="image/png,image/jpeg,image/webp" multiple onChange={event => setEventFiles(current => ({ ...current, resource_person: Array.from(event.target.files || []) }))} />
+                {eventFiles.resource_person.length > 0 && <small>{eventFiles.resource_person.length} photo(s) selected</small>}
+              </label>
+              <label className="wide-field">
+                Event photo gallery (multiple images)
+                <input type="file" accept="image/png,image/jpeg,image/webp" multiple onChange={event => setEventFiles(current => ({ ...current, gallery: Array.from(event.target.files || []) }))} />
+                {eventFiles.gallery.length > 0 && <small>{eventFiles.gallery.length} photo(s) selected</small>}
+              </label>
+              {existingAssets.length > 0 && (
+                <div className="existing-assets">
+                  <b>Already uploaded</b>
+                  {existingAssets.map(asset => (
+                    <div className="asset-row" key={asset.id}>
+                      <span><strong>{asset.filename}</strong><small>{asset.kind.replace("_", " ")}</small></span>
+                      <button type="button" className="icon-btn danger" title="Remove attachment" onClick={() => removeEventAsset(asset)}><Trash2 size={15} /></button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
 
             <div className="modal-foot">
               <span className="hint">
