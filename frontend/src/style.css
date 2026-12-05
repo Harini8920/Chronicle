@@ -52,3 +52,18 @@
   opacity: 0.5;
   cursor: not-allowed;
 }
+
+
+/* Event report attachments */
+.attachment-section{border:1px solid var(--line);background:var(--panel2);border-radius:13px;padding:16px;margin-top:20px}
+.attachment-heading h3{font:700 14px Manrope;margin:0 0 5px;color:var(--text)}
+.attachment-heading p{font-size:11px;color:var(--muted);line-height:1.6;margin:0 0 14px}
+.attachment-section input[type=file]{background:var(--panel);font-size:11px}
+.attachment-section label small{font-size:10px;color:var(--accent);font-weight:500}
+.existing-assets{margin-top:16px;border-top:1px solid var(--line);padding-top:12px}
+.existing-assets>b{font-size:11px;color:var(--text)}
+.asset-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:8px 0;border-bottom:1px solid var(--line)}
+.asset-row span{min-width:0}
+.asset-row strong{display:block;font-size:11px;color:var(--text);overflow-wrap:anywhere}
+.asset-row small{display:block;color:var(--muted);font-size:9px;text-transform:capitalize;margin-top:3px}
+@media(max-width:650px){.attachment-section{padding:12px}}
