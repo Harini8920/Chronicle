@@ -1,0 +1,5 @@
+Bundled fonts
+=============
+Liberation Sans / Liberation Serif  - SIL Open Font License 1.1 (metric-compatible with Arial / Times New Roman)
+Archivo Black                       - SIL Open Font License 1.1 (see OFL-ArchivoBlack.txt) used as the open-licence
+                                      stand-in for the master report's Arial Black headings.

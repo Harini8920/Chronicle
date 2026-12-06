@@ -1,0 +1,123 @@
+{
+  "institution": "PRAGATI UNIVERSITY",
+  "club_name": "AR/VR CLUB",
+  "academic_year": "2026–27",
+  "department": "Department of Computer Science and Engineering",
+  "leadership": [
+    {
+      "role": "Faculty In charge",
+      "name": "Dr. A. Avinash",
+      "phone": "77801 35919",
+      "designation": "Assoc Prof CSE Dept"
+    },
+    {
+      "role": "President",
+      "name": "Harini. T",
+      "phone": "98669 69182",
+      "designation": "Dept. of CSE."
+    },
+    {
+      "role": "Associate President",
+      "name": "Harshini. D",
+      "phone": "81439 73125",
+      "designation": "Dept. of CSE."
+    },
+    {
+      "role": "Vice President",
+      "name": "Nivvi. A",
+      "phone": "95732 71520",
+      "designation": "Dept. of CSE."
+    },
+    {
+      "role": "Secretary",
+      "name": "Sanjay Nishanth. P",
+      "phone": "63009 19914",
+      "designation": "Dept. of CSE."
+    }
+  ],
+  "coordinators": [
+    {
+      "name": "Surya Abhilash. B",
+      "roll": "24A31A05KF"
+    },
+    {
+      "name": "Navyasri. D",
+      "roll": "24A31A05GP"
+    },
+    {
+      "name": "Venkata Siva. K",
+      "roll": "24A31A05KQ"
+    },
+    {
+      "name": "Deekshitha. M",
+      "roll": "24A31A05JM"
+    },
+    {
+      "name": "Puja Sri. J",
+      "roll": "24A31A0515"
+    },
+    {
+      "name": "Jaspy Vijaya. B",
+      "roll": "24A31A05JG"
+    },
+    {
+      "name": "Sravani. B",
+      "roll": "24A31A05DU"
+    },
+    {
+      "name": "Mahesh. G",
+      "roll": "25A35A0524"
+    },
+    {
+      "name": "Vennela. B",
+      "roll": "24A31A05IW"
+    },
+    {
+      "name": "Jaya. D",
+      "roll": "25A31A05JE"
+    },
+    {
+      "name": "Bhavya Sruthi. M",
+      "roll": "25A31A05JO"
+    },
+    {
+      "name": "Anusha Devi. S",
+      "roll": "25A31A05JU"
+    },
+    {
+      "name": "Tarunika. N",
+      "roll": "25A31A0520"
+    },
+    {
+      "name": "Jahnavi Devi. V",
+      "roll": "25A31A05ET"
+    },
+    {
+      "name": "Sureshma. K",
+      "roll": "25A31A05JL"
+    }
+  ],
+  "copy_to": [
+    "All HODs.",
+    "AR- VR CLUB File.",
+    "Office file."
+  ],
+  "signatories": [
+    {
+      "title": "President",
+      "name": "Harini. T",
+      "details": "24A31A05HR"
+    },
+    {
+      "title": "Faculty Coordinator",
+      "name": "Dr. A. Avinash",
+      "details": "Associate Professor, CSE"
+    },
+    {
+      "title": "HOD - CSE",
+      "name": "Dr. D. V. Manjula",
+      "details": "Associate Professor & HoD, CSE\nHead, Department of CSE"
+    }
+  ],
+  "_note": "Seed values copied from the original master report. They are only inserted when the matching profile key does not exist yet. Edit them in Club settings, or edit/delete this file before publishing the repository if you do not want phone numbers in source control."
+}
