@@ -27,6 +27,9 @@ import {
 } from "lucide-react";
 import "./style.css";
 
+import EventEditor from "./EventEditor.jsx";
+import ClubSettings from "./ClubSettings.jsx";
+
 const API = import.meta.env.VITE_API_URL || "";
 
 const LOGO = {
@@ -53,8 +56,6 @@ function App() {
 
   const [masterFile, setMasterFile] = useState(null);
   const [uploadingMaster, setUploadingMaster] = useState(false);
-  const [eventFiles, setEventFiles] = useState({ poster: null, resource_person: [], gallery: [] });
-  const [existingAssets, setExistingAssets] = useState([]);
   const masterFileRef = useRef(null);
 
   const [login, setLogin] = useState({
@@ -174,93 +175,27 @@ function App() {
     setUsers([]);
   }
 
-  async function uploadEventFile(file, eventId, kind) {
-    const data = new FormData();
-    data.append("file", file);
-    data.append("event_id", String(eventId));
-    data.append("kind", kind);
-    data.append("caption", file.name.replace(/\.[^.]+$/, "").replace(/[_-]+/g, " "));
-
-    const response = await fetch(API + "/api/upload", {
-      method: "POST",
-      headers: { Authorization: `Bearer ${token}` },
-      body: data
-    });
-    const result = await response.json().catch(() => ({}));
-    if (!response.ok) {
-      throw new Error(result.detail || result.message || `Unable to upload ${file.name}`);
-    }
-    return result;
-  }
-
-  async function saveEvent(event) {
-    event.preventDefault();
-
-    try {
-      const data = await api(
-        editing ? `/events/${editing.id}` : "/events",
-        {
-          method: editing ? "PUT" : "POST",
-          body: JSON.stringify(form)
-        }
-      );
-
-      // Keep the newly-created record available for a retry if an attachment fails.
-      setEditing(data);
-      setForm(data);
-
-      if (eventFiles.poster) {
-        await uploadEventFile(eventFiles.poster, data.id, "poster");
-        setEventFiles(current => ({ ...current, poster: null }));
-      }
-      for (const file of eventFiles.resource_person) {
-        await uploadEventFile(file, data.id, "resource_person");
-        setEventFiles(current => ({ ...current, resource_person: current.resource_person.filter(item => item !== file) }));
-      }
-      for (const file of eventFiles.gallery) {
-        await uploadEventFile(file, data.id, "gallery");
-        setEventFiles(current => ({ ...current, gallery: current.gallery.filter(item => item !== file) }));
-      }
-
-      await api(`/events/${data.id}/submit`, { method: "POST" });
-
-      setModal(false);
-      setEditing(null);
-      setForm(empty);
-      setEventFiles({ poster: null, resource_person: [], gallery: [] });
-      setExistingAssets([]);
-      await refresh();
-      setNotice("Event and attachments saved and submitted for approval.");
-    } catch (error) {
-      setNotice(error.message);
-    }
-  }
-
-  async function openEventEditor(eventToEdit = null) {
+  function openEventEditor(eventToEdit = null) {
     setNotice("");
-    setEventFiles({ poster: null, resource_person: [], gallery: [] });
-    setExistingAssets([]);
-    if (eventToEdit) {
-      setEditing(eventToEdit);
-      setForm({ ...empty, ...eventToEdit });
-      try {
-        setExistingAssets(await api(`/events/${eventToEdit.id}/assets`));
-      } catch (error) {
-        setNotice(error.message);
-      }
-    } else {
-      setEditing(null);
-      setForm(empty);
-    }
+    setEditing(eventToEdit);
     setModal(true);
   }
 
-  async function removeEventAsset(asset) {
-    if (!window.confirm(`Remove attachment "${asset.filename}"?`)) return;
+  async function downloadEvent(event, kind) {
     try {
-      await api(`/assets/${asset.id}`, { method: "DELETE" });
-      setExistingAssets(items => items.filter(item => item.id !== asset.id));
-      setNotice("Attachment removed.");
+      const response = await fetch(API + `/api/events/${event.id}/export/${kind}`, { headers: headers() });
+      if (!response.ok) {
+        const data = await response.json().catch(() => ({}));
+        throw new Error(data.detail || "Export failed.");
+      }
+      const url = URL.createObjectURL(await response.blob());
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = `${event.title.replace(/[^\w]+/g, "-")}.${kind}`;
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      URL.revokeObjectURL(url);
     } catch (error) {
       setNotice(error.message);
     }
@@ -735,7 +670,7 @@ function App() {
                   <div className="export-icon"><FileText /></div>
                   <h3>PDF report</h3>
                   <p className="muted">
-                    Share-ready report with a contents page and event sections.
+                    Combined report: index, new events and the preserved historical pages, with consistent page numbers.
                   </p>
                   <button
                     className="primary"
@@ -750,7 +685,7 @@ function App() {
                   <div className="export-icon doc"><FileText /></div>
                   <h3>Word document</h3>
                   <p className="muted">
-                    Editable DOCX version for further adjustments.
+                    Word version with the same page order. Historical pages are embedded as images (not editable).
                   </p>
                   <button
                     className="secondary"
@@ -759,6 +694,27 @@ function App() {
                     <Download size={16} />
                     Generate DOCX
                   </button>
+                </div>
+              </div>
+
+              <div className="event-export-list">
+                <div className="section-head"><h2>Single-event reports</h2></div>
+                <div className="table-wrap">
+                  <table>
+                    <thead><tr><th>EVENT</th><th>STATUS</th><th></th></tr></thead>
+                    <tbody>
+                      {events.filter(e => !e.historical).map(event => (
+                        <tr key={event.id}>
+                          <td><b>{event.title}</b><small>{event.event_date}</small></td>
+                          <td><span className={`status ${event.status}`}>{event.status}</span></td>
+                          <td className="row-actions">
+                            <button className="secondary small-btn" onClick={() => downloadEvent(event, "pdf")}><Download size={13} /> PDF</button>
+                            <button className="secondary small-btn" onClick={() => downloadEvent(event, "docx")}><Download size={13} /> DOCX</button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
                 </div>
               </div>
 
@@ -788,31 +744,16 @@ function App() {
                 </div>
               </div>
 
-              <div className="settings-card">
-                <h3>Club identity</h3>
-
-                <div className="form-grid">
-                  <ProfileField label="Institution" k="institution" profile={profile} set={setProfile} />
-                  <ProfileField label="Club name" k="club_name" profile={profile} set={setProfile} />
-                  <ProfileField label="Academic year" k="academic_year" profile={profile} set={setProfile} />
-                  <ProfileField label="Faculty coordinator" k="faculty_coordinator" profile={profile} set={setProfile} />
-                  <ProfileField label="Club president" k="president" profile={profile} set={setProfile} />
-                  <ProfileField label="Head of Department (HOD)" k="hod" profile={profile} set={setProfile} />
-                </div>
-
-                <button
-                  className="primary"
-                  onClick={() => act("/profile", "PUT", profile)}
-                >
-                  Save club profile
-                </button>
-
-                <p className="hint">
-                  Changes apply to future events by default.
-                  Existing event records keep their saved names.
-                  Update selected historical events manually when required.
-                </p>
-              </div>
+              <ClubSettings
+                key={JSON.stringify([profile.leadership, profile.coordinators, profile.signatories, profile.copy_to]).length}
+                profile={profile}
+                setProfile={setProfile}
+                api={api}
+                token={token}
+                API={API}
+                notify={setNotice}
+                reload={refresh}
+              />
 
               <div className="settings-card">
                 <h3>Master PDF source</h3>
@@ -930,140 +871,15 @@ function App() {
       </main>
 
       {modal && (
-        <div className="modal-backdrop">
-          <form className="event-modal" onSubmit={saveEvent}>
-            <div className="modal-head">
-              <div>
-                <p className="eyebrow">
-                  {editing ? "CORRECT EVENT" : "NEW RECORD"}
-                </p>
-                <h2>{editing ? "Edit / redo event" : "Create event"}</h2>
-              </div>
-
-              <button
-                type="button"
-                className="icon-btn"
-                onClick={() => setModal(false)}
-              >
-                <X />
-              </button>
-            </div>
-
-            <div className="form-grid">
-              <Field
-                label="Event name"
-                required
-                value={form.title}
-                set={value => setForm({ ...form, title: value })}
-              />
-
-              <Field
-                label="Date"
-                type="date"
-                value={form.event_date}
-                set={value => setForm({ ...form, event_date: value })}
-              />
-
-              <Field
-                label="Time"
-                value={form.start_time}
-                set={value => setForm({ ...form, start_time: value })}
-              />
-
-              <Field
-                label="Venue"
-                value={form.venue}
-                set={value => setForm({ ...form, venue: value })}
-              />
-
-              <Field
-                label="Participants"
-                value={form.participants}
-                set={value => setForm({ ...form, participants: value })}
-              />
-
-              <Field
-                label="Resource persons"
-                value={form.resource_persons}
-                set={value => setForm({ ...form, resource_persons: value })}
-              />
-            </div>
-
-            {[
-              "description",
-              "objective",
-              "activities",
-              "outcomes",
-              "highlights"
-            ].map(key => (
-              <label className="wide-field" key={key}>
-                {key[0].toUpperCase() + key.slice(1)}
-                <textarea
-                  rows="3"
-                  value={form[key] || ""}
-                  onChange={event =>
-                    setForm({
-                      ...form,
-                      [key]: event.target.value
-                    })
-                  }
-                />
-              </label>
-            ))}
-
-            <div className="attachment-section">
-              <div className="attachment-heading">
-                <h3>Report attachments</h3>
-                <p>Upload the event poster, resource-person photos, and event-gallery photos. Images will be placed in their matching report sections.</p>
-              </div>
-              <label className="wide-field">
-                Event poster (one image)
-                <input type="file" accept="image/png,image/jpeg,image/webp" onChange={event => setEventFiles(current => ({ ...current, poster: event.target.files?.[0] || null }))} />
-                {eventFiles.poster && <small>Selected: {eventFiles.poster.name}</small>}
-              </label>
-              <label className="wide-field">
-                Resource-person photos (multiple images)
-                <input type="file" accept="image/png,image/jpeg,image/webp" multiple onChange={event => setEventFiles(current => ({ ...current, resource_person: Array.from(event.target.files || []) }))} />
-                {eventFiles.resource_person.length > 0 && <small>{eventFiles.resource_person.length} photo(s) selected</small>}
-              </label>
-              <label className="wide-field">
-                Event photo gallery (multiple images)
-                <input type="file" accept="image/png,image/jpeg,image/webp" multiple onChange={event => setEventFiles(current => ({ ...current, gallery: Array.from(event.target.files || []) }))} />
-                {eventFiles.gallery.length > 0 && <small>{eventFiles.gallery.length} photo(s) selected</small>}
-              </label>
-              {existingAssets.length > 0 && (
-                <div className="existing-assets">
-                  <b>Already uploaded</b>
-                  {existingAssets.map(asset => (
-                    <div className="asset-row" key={asset.id}>
-                      <span><strong>{asset.filename}</strong><small>{asset.kind.replace("_", " ")}</small></span>
-                      <button type="button" className="icon-btn danger" title="Remove attachment" onClick={() => removeEventAsset(asset)}><Trash2 size={15} /></button>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-
-            <div className="modal-foot">
-              <span className="hint">
-                Saved as draft, then submitted for admin approval.
-              </span>
-
-              <button
-                type="button"
-                className="secondary"
-                onClick={() => setModal(false)}
-              >
-                Cancel
-              </button>
-
-              <button className="primary">
-                <Check size={16} />
-                Save & submit
-              </button>
-            </div>
-          </form>
-        </div>
+        <EventEditor
+          api={api}
+          token={token}
+          API={API}
+          editing={editing}
+          profile={profile}
+          onClose={() => { setModal(false); setEditing(null); refresh(); }}
+          onSaved={message => { setModal(false); setEditing(null); setNotice(message); refresh(); }}
+        />
       )}
     </div>
   );
